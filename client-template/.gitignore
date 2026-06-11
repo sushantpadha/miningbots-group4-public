@@ -1,0 +1,7 @@
+build
+build-dir
+.vscode
+.cache
+/.vscode
+config/player_config.json
+config/server_config.json

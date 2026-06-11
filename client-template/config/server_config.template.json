@@ -1,0 +1,5 @@
+{
+  "hostname": "REPLACE_WITH_SERVER_HOSTNAME",
+  "port": 35000,
+  "security": false
+}

@@ -1,0 +1,42 @@
+#pragma once
+
+// Centralised strategy — top-level orchestrator (DESIGN v3 §2).
+//
+// Per update: ingest server state into World, then the Commander assigns
+// intents to idle bots and executes them.
+
+#include "base_client/bot.h"
+#include "commander.h"
+#include "json/map_config.h"
+#include "json/update.h"
+#include "world.h"
+
+#include <spdlog/spdlog.h>
+#include <vector>
+
+namespace miningbots::client {
+
+class Strategy {
+public:
+  Strategy(Server * /*server_api*/, const json::MapConfig &config)
+      : world_(config), commander_(config) {}
+
+  void OnUpdate(const json::Update &update, std::vector<Bot> &bots) {
+    world_.Ingest(update);
+    commander_.Tick(world_, bots);
+    LogSnapshot();
+  }
+
+private:
+  void LogSnapshot() const {
+    SPDLOG_INFO("world: bots={} resources={} enemies={} factory={}@({},{})",
+                world_.our_bots.size(), world_.resource_tiles.size(),
+                world_.enemy_bots.size(), world_.factory_id,
+                world_.factory_pos.x, world_.factory_pos.y);
+  }
+
+  World world_;
+  Commander commander_;
+};
+
+} // namespace miningbots::client

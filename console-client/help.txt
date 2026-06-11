@@ -1,0 +1,29 @@
+Usage: mb-client OPTION*
+
+Testing assistant for MiningBots
+
+Options for connection (overrides server_config.json):
+    --enable-tls,
+    --disable-tls                       Enable/Disable TLS
+
+    --server-hostname <HOST>, -s <HOST> Host name, FQDN, or IP address of server
+
+    --server-port <PORT>, -p <PORT>     Port number of server
+
+    --server-config <PATH>, -cs <PATH>  Path to server_config.json. This will override the default "../config/server_config.json"
+
+Options for player (overrides player_config.json)
+    --player-key <KEY>, -kp <KEY>
+    --observer-key <KEY>, -ko <KEY>     Set the keys used for joining and subscribing to the game. KEY is a 32-bit unsigned integer
+
+    --player-name <NAME>, -np <NAME>    Set the player name used to join the game
+
+    --observer-name <NAME>, -no <NAME>  Set the observer name used to subscribe the observer to the game
+
+    --player-config <PATH>, -cp <PATH>   Path to player_config.json. This will override the default "../config/player_config.json"
+
+Help options:
+    --help, -h               Display this help.
+    --usage, -hu             Open the README page on GitHub
+
+Please note that short options cannot be combined together. The value must come right after the short option.
