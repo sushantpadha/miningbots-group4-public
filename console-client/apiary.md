@@ -74,55 +74,222 @@ Server API for miningbots
                     "mine_interval": 400000,
                     "mine_energy_per_interval": 200,
                     "mine_amount_per_interval": 20,
-                    "rarity": 0.7
+                    "rarity": 0.7,
+                    "mine_tier": 1
                 },
                 {
                     "name": "Vibranium",
                     "mine_interval": 400000,
                     "mine_energy_per_interval": 200,
                     "mine_amount_per_interval": 20,
-                    "rarity": 0.2
+                    "rarity": 0.2,
+                    "mine_tier": 1
                 },
                 {
                     "name": "Adamantite",
                     "mine_interval": 800000,
                     "mine_energy_per_interval": 400,
                     "mine_amount_per_interval": 20,
-                    "rarity": 0.2
+                    "rarity": 0.2,
+                    "mine_tier": 1
                 },
                 {
                     "name": "Unobtanium",
                     "mine_interval": 400000,
                     "mine_energy_per_interval": 200,
                     "mine_amount_per_interval": 20,
-                    "rarity": 0.1
-                }
+                    "rarity": 0.1,
+                    "mine_tier": 1
+                },
+                {
+                    "name": "Copper",
+                    "mine_interval": 400000,
+                    "mine_energy_per_interval": 200,
+                    "mine_amount_per_interval": 20,
+                    "rarity": 0.3,
+                    "mine_tier": 1
+                },
+                {
+                    "name": "Silicon",
+                    "mine_interval": 800000,
+                    "mine_energy_per_interval": 400,
+                    "mine_amount_per_interval": 20,
+                    "rarity": 0.3,
+                    "mine_tier": 2
+                },
+                { "name": "Steel",        "mine_interval": 0, "mine_energy_per_interval": 0, "mine_amount_per_interval": 0, "rarity": 0, "mine_tier": 0 },
+                { "name": "Circuit",      "mine_interval": 0, "mine_energy_per_interval": 0, "mine_amount_per_interval": 0, "rarity": 0, "mine_tier": 0 },
+                { "name": "Composite",    "mine_interval": 0, "mine_energy_per_interval": 0, "mine_amount_per_interval": 0, "rarity": 0, "mine_tier": 0 },
+                { "name": "Reactor Core", "mine_interval": 0, "mine_energy_per_interval": 0, "mine_amount_per_interval": 0, "rarity": 0, "mine_tier": 0 },
+                { "name": "Rocket Part",  "mine_interval": 0, "mine_energy_per_interval": 0, "mine_amount_per_interval": 0, "rarity": 0, "mine_tier": 0 }
             ],
             "win_condition": [
+                { "id": 10, "amount": 20 }
+            ],
+            "craft_recipes": [
                 {
-                    "id": 1,
-                    "amount": 2400
+                    "name": "Steel",
+                    "output_id": 6,
+                    "output_amount": 1,
+                    "inputs": [
+                        { "id": 0, "amount": 3 },
+                        { "id": 2, "amount": 1 },
+                        { "id": 4, "amount": 1 }
+                    ],
+                    "craft_energy": 200,
+                    "craft_time": 200000
                 },
                 {
-                    "id": 2,
-                    "amount": 400
+                    "name": "Circuit",
+                    "output_id": 7,
+                    "output_amount": 1,
+                    "inputs": [
+                        { "id": 1, "amount": 2 },
+                        { "id": 0, "amount": 1 },
+                        { "id": 5, "amount": 1 }
+                    ],
+                    "craft_energy": 200,
+                    "craft_time": 400000
                 },
                 {
-                    "id": 3,
-                    "amount": 200
+                    "name": "Composite",
+                    "output_id": 8,
+                    "output_amount": 1,
+                    "inputs": [
+                        { "id": 6, "amount": 2 },
+                        { "id": 1, "amount": 1 }
+                    ],
+                    "craft_energy": 300,
+                    "craft_time": 200000
+                },
+                {
+                    "name": "Reactor Core",
+                    "output_id": 9,
+                    "output_amount": 1,
+                    "inputs": [
+                        { "id": 2, "amount": 1 },
+                        { "id": 3, "amount": 1 },
+                        { "id": 5, "amount": 1 }
+                    ],
+                    "craft_energy": 500,
+                    "craft_time": 1200000
+                },
+                {
+                    "name": "Rocket Part",
+                    "output_id": 10,
+                    "output_amount": 1,
+                    "inputs": [
+                        { "id": 6, "amount": 2 },
+                        { "id": 8, "amount": 1 },
+                        { "id": 7, "amount": 1 },
+                        { "id": 9, "amount": 1 }
+                    ],
+                    "craft_energy": 800,
+                    "craft_time": 2000000
                 }
             ],
-            "action_buildbot_resource_cost": [
+            "action_buildbot_resource_cost": {
+                "kMiningBot":      [{ "id": 1, "amount": 50 }],
+                "kFactoryBot":     [{ "id": 1, "amount": 400 }, { "id": 2, "amount": 50 }],
+                "kAdvancedMinerBot": [{ "id": 6, "amount": 10 }, { "id": 8, "amount": 10 }],
+                "kHaulerBot":      [{ "id": 6, "amount": 10 }, { "id": 7, "amount": 5 }],
+                "kScoutBot":       [{ "id": 6, "amount": 4 }],
+                "kDisruptorBot":   [{ "id": 6, "amount": 4 }, { "id": 7, "amount": 2 }]
+            },
+            "variant_configs": [
                 {
-                    "id": 1,
-                    "amount": 60
+                    "variant": "kFactoryBot",
+                    "cargo_capacity": -1,
+                    "speed_multiplier": 1.0,
+                    "can_mine": false,
+                    "can_mine_tier2": false,
+                    "scan_radius": 0,
+                    "scan_max_distance": 0,
+                    "buff_radius": 0,
+                    "mine_speed_multiplier": 1.0,
+                    "blast_radius": 0,
+                    "aim_radius": 0,
+                    "build_energy": 0,
+                    "build_time": 0
                 },
                 {
-                    "id": 3,
-                    "amount": 20
+                    "variant": "kMiningBot",
+                    "cargo_capacity": 100,
+                    "speed_multiplier": 1.0,
+                    "can_mine": true,
+                    "can_mine_tier2": false,
+                    "scan_radius": 2,
+                    "scan_max_distance": 7,
+                    "buff_radius": 0,
+                    "mine_speed_multiplier": 1.0,
+                    "blast_radius": 0,
+                    "aim_radius": 0,
+                    "build_energy": 0,
+                    "build_time": 0
+                },
+                {
+                    "variant": "kAdvancedMinerBot",
+                    "cargo_capacity": 100,
+                    "speed_multiplier": 1.0,
+                    "can_mine": true,
+                    "can_mine_tier2": true,
+                    "scan_radius": 2,
+                    "scan_max_distance": 7,
+                    "buff_radius": 0,
+                    "mine_speed_multiplier": 1.0,
+                    "blast_radius": 0,
+                    "aim_radius": 0,
+                    "build_energy": 1000,
+                    "build_time": 1024000
+                },
+                {
+                    "variant": "kHaulerBot",
+                    "cargo_capacity": 2000,
+                    "speed_multiplier": 1.0,
+                    "can_mine": false,
+                    "can_mine_tier2": false,
+                    "scan_radius": 0,
+                    "scan_max_distance": 0,
+                    "buff_radius": 0,
+                    "mine_speed_multiplier": 1.0,
+                    "blast_radius": 0,
+                    "aim_radius": 0,
+                    "build_energy": 1500,
+                    "build_time": 1500000
+                },
+                {
+                    "variant": "kScoutBot",
+                    "cargo_capacity": 0,
+                    "speed_multiplier": 2.0,
+                    "can_mine": false,
+                    "can_mine_tier2": false,
+                    "scan_radius": 4,
+                    "scan_max_distance": 15,
+                    "buff_radius": 2,
+                    "mine_speed_multiplier": 2.0,
+                    "blast_radius": 0,
+                    "aim_radius": 0,
+                    "build_energy": 500,
+                    "build_time": 800000
+                },
+                {
+                    "variant": "kDisruptorBot",
+                    "cargo_capacity": 0,
+                    "speed_multiplier": 2.0,
+                    "can_mine": false,
+                    "can_mine_tier2": false,
+                    "scan_radius": 0,
+                    "scan_max_distance": 0,
+                    "buff_radius": 0,
+                    "mine_speed_multiplier": 1.0,
+                    "blast_radius": 3,
+                    "aim_radius": 3,
+                    "build_energy": 400,
+                    "build_time": 1000000
                 }
             ]
         }
+
 ## Players [/players]
 
 ### Get list of players for specifc game [GET]
@@ -242,6 +409,34 @@ Server API for miningbots
             "game_id": 4542812,
             "player_id": 3967043667,
             "player_key": 3067498284,
+            "bot_id": 1312536966,
+            "variant": "kMiningBot"
+        }
+
+## Craft [/craft]
+
+### Craft an intermediate or finished good. Has to be factory bot. [POST]
+
++ Request (application/json)
+
+        {
+            "game_id": 4542812,
+            "player_id": 3967043667,
+            "player_key": 3067498284,
+            "bot_id": 1312536966,
+            "recipe_id": 0
+        }
+
+## Explode [/explode]
+
+### Detonate a Disruptor bot, zeroing energy of all bots within blast radius. Destroys the Disruptor. [POST]
+
++ Request (application/json)
+
+        {
+            "game_id": 4542812,
+            "player_id": 3967043667,
+            "player_key": 3067498284,
             "bot_id": 1312536966
         }
 
@@ -256,4 +451,3 @@ Server API for miningbots
 + Response 200 (application/json)
 
         "kSuccess"
-
