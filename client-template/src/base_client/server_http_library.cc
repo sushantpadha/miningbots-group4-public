@@ -74,7 +74,23 @@ namespace miningbots::client {
             cpr::Parameters{
                 {"request", json_str},
             });
-        return response.text;    
+        return response.text;
+    }
+    std::string Server::send_craft_request(std::string json_str){
+        auto response = cpr::Post(cpr::Url{fmt::format("{}://{}:{}/craft", protocol_, hostname_, port_)},
+            cpr::Header{{"Content-Type", "application/json"}},
+            cpr::Parameters{
+                {"request", json_str},
+            });
+        return response.text;
+    }
+    std::string Server::send_explode_request(std::string json_str){
+        auto response = cpr::Post(cpr::Url{fmt::format("{}://{}:{}/explode", protocol_, hostname_, port_)},
+            cpr::Header{{"Content-Type", "application/json"}},
+            cpr::Parameters{
+                {"request", json_str},
+            });
+        return response.text;
     }
     std::string Server::send_transfer_request(std::string json_str){
         auto response = cpr::Post(cpr::Url{fmt::format("{}://{}:{}/transfer", protocol_, hostname_, port_)},

@@ -18,6 +18,8 @@ namespace miningbots::client {
         std::string send_mine_request(std::string json_str);
         std::string send_join_game_request(std::string json_str);
         std::string send_build_bot_request(std::string json_str);
+        std::string send_craft_request(std::string json_str);
+        std::string send_explode_request(std::string json_str);
         std::string send_transfer_request(std::string json_str);
         std::string send_restart_game_request(std::string game_id);
     };

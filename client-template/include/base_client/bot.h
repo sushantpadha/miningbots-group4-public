@@ -3,6 +3,7 @@
 #include "base_client/server_http_library.h"
 #include "base_types.h"
 #include "json/bot_update.h"
+#include "json/variant.h"
 
 namespace miningbots::client {
     class Bot {
@@ -22,7 +23,9 @@ namespace miningbots::client {
         std::string Scan(Kilometer x,Kilometer y);
         std::string Mine(Kilometer x,Kilometer y,ResourceId chunk_id,Kilogram amount);
         std::string Transfer(BotId target,Kilometer target_x,Kilometer target_y,ResourceId chunk_id,Kilogram amount);
-        std::string BuildBot();
+        std::string BuildBot(miningbots::json::Variant variant=miningbots::json::Variant::kMiningBot);
+        std::string Craft(int recipe_id);
+        std::string Explode();
     };
 }
 #endif

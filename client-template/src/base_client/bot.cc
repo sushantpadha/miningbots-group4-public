@@ -5,7 +5,10 @@
 #include "json/action_mine_request.h"
 #include "json/action_transfer_request.h"
 #include "json/action_build_bot.h"
+#include "json/action_craft_request.h"
+#include "json/action_explode_request.h"
 #include "json/resource_chunk.h"
+#include "json/variant.h"
 #include "glaze/glaze.hpp"
 #include <spdlog/spdlog.h>
 #include "spdlog/fmt/bundled/core.h"
@@ -99,14 +102,36 @@ namespace miningbots::client {
       SPDLOG_INFO("Request: {}",json_str);
       return server_api_->send_transfer_request(json_str);
     }
-    std::string Bot::BuildBot(){
+    std::string Bot::BuildBot(miningbots::json::Variant variant){
       miningbots::json::ActionBuildBotRequest request;
+      request.bot_id=bot_id_;
+      request.game_id=game_id_;
+      request.player_id=player_id_;
+      request.player_key=player_key_;
+      request.variant=miningbots::json::VariantName(variant);
+      std::string json_str=glz::write_json(request);
+      SPDLOG_INFO("Request: {}",json_str);
+      return server_api_->send_build_bot_request(json_str);
+    }
+    std::string Bot::Craft(int recipe_id){
+      miningbots::json::ActionCraftRequest request;
+      request.bot_id=bot_id_;
+      request.game_id=game_id_;
+      request.player_id=player_id_;
+      request.player_key=player_key_;
+      request.recipe_id=recipe_id;
+      std::string json_str=glz::write_json(request);
+      SPDLOG_INFO("Request: {}",json_str);
+      return server_api_->send_craft_request(json_str);
+    }
+    std::string Bot::Explode(){
+      miningbots::json::ActionExplodeRequest request;
       request.bot_id=bot_id_;
       request.game_id=game_id_;
       request.player_id=player_id_;
       request.player_key=player_key_;
       std::string json_str=glz::write_json(request);
       SPDLOG_INFO("Request: {}",json_str);
-      return server_api_->send_build_bot_request(json_str);
+      return server_api_->send_explode_request(json_str);
     }
 }

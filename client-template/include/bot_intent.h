@@ -51,31 +51,66 @@ struct IntentMining {
   ResourceId resource_id{0};
   bool dig{false}; // mining a blocker to open an enclosure (no quota cap)
   bool issued{false};
+  // Upper bound on kg to request this commit: the supply-chain's remaining
+  // need for this resource (net of factory stock + cargo in flight). Run 2's
+  // analog of the old quota cap. kUnlimited for dig (clear the whole wall).
+  int need_cap{1 << 20};
 };
 
 struct IntentDelivering {
+  // The delivery destination: the factory, or (for miners) the nearest hauler
+  // acting as a mobile depot. Named `factory_*` for history; it is just the
+  // transfer target bot + its position.
   BotId factory_id{0};
   json::Position factory_pos{0, 0};
   MovementPlan route;
   enum class Sub { Moving, NeedToPick, Transferring } sub{Sub::Moving};
   ResourceId current_resource_id{0};
   int amount_remaining{0};
+  // If non-zero, transfer ONLY this resource (e.g. a refinery handing finished
+  // Rocket Parts to the assembler while keeping its raws/intermediates local).
+  ResourceId only_resource_id{0};
 };
 
 struct IntentBuildingBot {
+  json::Variant variant{json::Variant::kMiningBot};
   bool issued{false};
 };
 
-// No relocation intents (S2): the factory is static this competition; mobility
-// is a pluggable policy to be added behind the commander's factory goal-picker
-// (E4) without touching this union.
-using Intent = std::variant<IntentIdle, IntentScouting, IntentMovingToMine,
-                            IntentMining, IntentDelivering, IntentBuildingBot>;
+// Factory crafts one recipe; the server queues further requests. recipe_id
+// indexes MapConfig::craft_recipes.
+struct IntentCrafting {
+  int recipe_id{0};
+  bool issued{false};
+};
+
+// Mobile-factory / mobile-depot relocation (E4): move the bot to a better
+// staging position, then report Done so the commander re-picks a goal there.
+struct IntentRelocating {
+  json::Position dest{0, 0};
+  MovementPlan route;
+};
+
+using Intent =
+    std::variant<IntentIdle, IntentScouting, IntentMovingToMine, IntentMining,
+                 IntentDelivering, IntentBuildingBot, IntentCrafting,
+                 IntentRelocating>;
 
 namespace detail {
 
 inline bool IsErrorResponse(const std::string &resp) {
   return resp.starts_with("{\"err");
+}
+
+// kBotAlreadyHasJob means our cached job_id lagged the server: the bot is busy.
+// Flag it so the commander backs the bot off instead of re-issuing the same
+// command every update (the move/mine re-issue loop). Returns true if flagged.
+inline bool FlagIfBusy(BotState &state, const std::string &resp) {
+  if (resp.find("kBotAlreadyHasJob") != std::string::npos) {
+    state.server_busy = true;
+    return true;
+  }
+  return false;
 }
 
 // Real server job id from a successful action response; 0 if unparseable.
@@ -100,13 +135,26 @@ inline bool WithinDist(json::Position a, json::Position b, int dist) {
 template <class Actor>
 inline Step IssueMove(Actor &actor, BotState &state, World &world,
                       json::Position to, const char *tag) {
+  // Never command a zero-length move — the server rejects it and (with a stale
+  // cached position) we would re-issue it every tick forever. If we already
+  // believe we're there, this leg is done.
+  if (to == state.position)
+    return Step::Done;
   std::string resp = actor.Move(to.x, to.y);
   if (IsErrorResponse(resp)) {
     SPDLOG_WARN("{} Move({},{}) rejected: {}", tag, to.x, to.y, resp);
-    if (resp.find("kInvalidMoveBotPathBlocked") != std::string::npos) {
+    if (resp.find("kBotAlreadyHasJob") != std::string::npos)
+      state.server_busy = true; // cached job_id lagged — back off, don't re-issue
+    else if (resp.find("kInvalidMoveBotPathBlocked") != std::string::npos) {
       auto line = BresenhamLine(state.position, to);
       if (!line.empty())
         world.MarkBlocked(line.front());
+    } else if (resp.find("kInvalidMoveBotAlreadyAtTargetPosition") !=
+               std::string::npos) {
+      // The server is authoritative: our cached position lagged and the bot is
+      // actually at `to`. Correct it so the route advances next tick instead of
+      // re-issuing the same no-op move (this was the move-to-self livelock).
+      state.position = to;
     }
     return Step::Done;
   }
@@ -131,8 +179,14 @@ inline Step ExecuteScouting(IntentScouting &s, BotState &state, Actor &actor,
     AdvanceRoute(s.route, state.position);
     // Switch to scanning the instant we're in range — never try to physically
     // enter a center that may turn out to be non-traversable.
-    if (s.route.complete() || world.InScanRange(state.position, s.center)) {
+    if (world.InScanRange(state.position, s.center, state.variant)) {
       s.sub = IntentScouting::Sub::Scanning;
+    } else if (s.route.complete()) {
+      // Route ran out before we reached scan range (a move was blocked, or the
+      // arrival tile is not actually in range). Do NOT scan from here — that
+      // earns a kTargetPositionNotWithinRange reject. Abort and let the
+      // commander re-plan a reachable scan next tick.
+      return Step::Done;
     } else {
       if (state.energy < world.NextStepMoveEnergy(s.route.next()))
         return Step::Waiting;
@@ -142,11 +196,25 @@ inline Step ExecuteScouting(IntentScouting &s, BotState &state, Actor &actor,
   if (s.sub == IntentScouting::Sub::Scanning) {
     if (s.scan_issued)
       return Step::Done;
-    if (state.energy < world.config().action_scan_energy)
+    // Final range guard: only issue a scan the server will accept.
+    if (!world.InScanRange(state.position, s.center, state.variant))
+      return Step::Done;
+    // Energy guard with a margin: the scout often spends move energy arriving at
+    // the scan post, but our state.energy lags that spend by an update — issuing
+    // at exactly action_scan_energy then earns kNotEnoughEnergy server-side.
+    // Wait until we hold the scan cost plus a one-update movement cushion.
+    if (state.energy < world.config().action_scan_energy + world.MaxMoveEnergy())
       return Step::Waiting;
     std::string resp = actor.Scan(s.center.x, s.center.y);
     if (IsErrorResponse(resp)) {
-      SPDLOG_WARN("Scan({},{}) rejected: {}", s.center.x, s.center.y, resp);
+      FlagIfBusy(state, resp); // cached job_id lagged — back off, don't re-issue
+      // Out-of-range despite our local check passing → this center is
+      // effectively unscannable (edge/walled approach). Blacklist it so the
+      // picker stops looping a miner back onto it.
+      if (resp.find("kTargetPositionNotWithinRange") != std::string::npos)
+        world.MarkScanUnreachable(s.center);
+      SPDLOG_WARN("Scan({},{}) from ({},{}) rejected: {}", s.center.x,
+                  s.center.y, state.position.x, state.position.y, resp);
       return Step::Done;
     }
     state.job_id = ParseJobId(resp);
@@ -167,7 +235,19 @@ inline Step ExecuteMovingToMine(IntentMovingToMine &s, BotState &state,
     return Step::Done;
   if (state.energy < world.NextStepMoveEnergy(s.route.next()))
     return Step::Waiting;
-  return IssueMove(actor, state, world, s.route.next(), "to mine");
+  Step st = IssueMove(actor, state, world, s.route.next(), "to mine");
+  if (st == Step::Done) {
+    // The move was rejected (path blocked — IssueMove just marked the wall).
+    // Stay committed to this target: re-route around the new obstacle instead
+    // of abandoning the goal and ping-ponging onto a different tile next tick.
+    MovementPlan reroute =
+        BuildMovementPlan(Bfs(state.position, world), s.approach, world);
+    if (!reroute.empty()) {
+      s.route = std::move(reroute);
+      return Step::Waiting; // retry the fresh route next tick
+    }
+  }
+  return st;
 }
 
 // Energy reserved (on top of the return-trip estimate) so a hauler isn't
@@ -179,12 +259,13 @@ inline constexpr int kReturnMargin = 80;
 // a target, and the amount adapts to whatever energy the bot has now. An
 // expensive resource (e.g. 400-energy Adamantite) simply mines fewer intervals
 // per visit — it is never skipped because the bot is "currently poor".
-//   - normal mine: cap by remaining quota (minus cargo) and reserve enough
-//     energy to haul home.
-//   - dig: no quota cap, no return reserve (clearing a wall in place).
+//   - normal mine: cap by the supply-chain's remaining need (`need_cap`), by
+//     the bot's free cargo space, and reserve enough energy to haul home.
+//   - dig: no need/cargo cap, no return reserve (clearing a wall in place).
 // Always mines ≥1 interval when the bot can pay for one, so it never stalls.
 inline int MineWant(const BotState &state, const World &world,
-                    json::Position tile, ResourceId rid, bool dig) {
+                    json::Position tile, ResourceId rid, bool dig,
+                    int need_cap) {
   int tile_amt = world.MineableAmount(tile, rid);
   if (tile_amt <= 0)
     return 0;
@@ -201,11 +282,11 @@ inline int MineWant(const BotState &state, const World &world,
     intervals = 1; // pay for at least one interval if we can afford it
   int want = std::min(intervals * world.MineAmountOf(rid), tile_amt);
   if (!dig) {
-    int carried = 0;
+    int carried_total = 0;
     for (const auto &c : state.cargo)
-      if (c.id == rid)
-        carried += c.amount;
-    want = std::min(want, std::max(0, world.Remaining(rid) - carried));
+      carried_total += c.amount;
+    int free_space = std::max(0, world.CargoCapacity(state.variant) - carried_total);
+    want = std::min({want, free_space, std::max(0, need_cap)});
   }
   return std::max(0, want);
 }
@@ -224,15 +305,16 @@ inline Step ExecuteMining(IntentMining &s, BotState &state, Actor &actor,
   // starvation).
   if (state.energy < world.MineEnergyOf(s.resource_id))
     return Step::Waiting;
-  int want = MineWant(state, world, s.tile, s.resource_id, s.dig);
+  int want = MineWant(state, world, s.tile, s.resource_id, s.dig, s.need_cap);
   if (want <= 0)
-    return Step::Done; // quota already satisfied for this resource
+    return Step::Done; // need already satisfied, or cargo full
 
   std::string resp = actor.Mine(s.tile.x, s.tile.y, s.resource_id,
                                 (Kilogram)want);
   if (IsErrorResponse(resp)) {
     SPDLOG_WARN("Mine({},{}) r={} a={} rejected: {}", s.tile.x, s.tile.y,
                 s.resource_id, want, resp);
+    FlagIfBusy(state, resp); // cached job_id lagged — back off, don't re-issue
     // Server contradicts our world: erase the resource so PickGoal won't
     // re-pick this tile for it (A5 — same as the async cancel handling).
     if (resp.find("kResourceIdNotFound") != std::string::npos)
@@ -271,14 +353,19 @@ inline void EraseResourceFromTile(World &world, json::Position tile,
 
 inline bool PickNextDelivery(IntentDelivering &s, const BotState &state,
                              const World &world) {
+  // Run 2: a miner/hauler dumps its whole cargo at the depot — the factory
+  // aggregates every raw for crafting, so we transfer anything we carry. (On a
+  // Run-1 server miners only ever carry quota resources, so this is equivalent
+  // to the old quota-gated behaviour.)
   for (const auto &c : state.cargo) {
-    if (c.amount <= 0 || !world.quota_required.count(c.id))
+    if (c.amount <= 0)
       continue;
-    int remaining = world.Remaining(c.id);
-    if (remaining <= 0)
+    if (s.only_resource_id != 0 && c.id != s.only_resource_id)
+      continue; // ship only this resource (refinery handing over Rocket Parts)
+    if (!world.IsRun2() && !world.quota_required.count(c.id))
       continue;
     s.current_resource_id = c.id;
-    s.amount_remaining = std::min<int>(c.amount, remaining);
+    s.amount_remaining = c.amount;
     return true;
   }
   return false;
@@ -288,6 +375,12 @@ template <class Actor>
 inline Step ExecuteDelivering(IntentDelivering &s, BotState &state, Actor &actor,
                               World &world) {
   int xfer_dist = world.config().action_transfer_max_distance;
+  // Track the factory's LIVE position. A refinery relocates after it is built,
+  // so the position captured when this delivery was planned goes stale — the
+  // miner then transfers to where the factory used to be and eats a
+  // kTargetPositionNotWithinRange. Re-read the current position every tick.
+  if (auto it = world.our_bots.find(s.factory_id); it != world.our_bots.end())
+    s.factory_pos = it->second.position;
   if (s.sub == IntentDelivering::Sub::Moving) {
     AdvanceRoute(s.route, state.position);
     if (WithinDist(state.position, s.factory_pos, xfer_dist)) {
@@ -315,6 +408,7 @@ inline Step ExecuteDelivering(IntentDelivering &s, BotState &state, Actor &actor
     if (IsErrorResponse(resp)) {
       SPDLOG_WARN("Transfer r={} a={} rejected: {}", s.current_resource_id,
                   s.amount_remaining, resp);
+      FlagIfBusy(state, resp); // cached job_id lagged — back off, don't re-issue
       // Local cargo is stale; drop the entry so this tick's re-pick doesn't
       // loop on it (the next BotUpdate overwrites cargo anyway).
       if (resp.find("kResourceIdNotFound") != std::string::npos) {
@@ -336,14 +430,21 @@ inline Step ExecuteDelivering(IntentDelivering &s, BotState &state, Actor &actor
   return Step::Done;
 }
 
+// Energy a build of `v` costs (per-variant if published, else the global cost).
+inline Energy_t BuildEnergyOf(const World &world, json::Variant v) {
+  if (const auto *vc = world.config().VariantOf(v); vc && vc->build_energy > 0)
+    return vc->build_energy;
+  return world.config().action_buildbot_energy;
+}
+
 template <class Actor>
 inline Step ExecuteBuildingBot(IntentBuildingBot &s, BotState &state,
                                Actor &actor, World &world) {
   if (s.issued)
     return Step::Done;
-  if (state.energy < world.config().action_buildbot_energy)
+  if (state.energy < BuildEnergyOf(world, s.variant))
     return Step::Waiting;
-  for (const auto &cost : world.config().MiningBotBuildCost()) {
+  for (const auto &cost : world.config().BuildCost(s.variant)) {
     int have = 0;
     for (const auto &c : state.cargo)
       if (c.id == cost.id)
@@ -351,15 +452,59 @@ inline Step ExecuteBuildingBot(IntentBuildingBot &s, BotState &state,
     if (have < cost.amount)
       return Step::Waiting;
   }
-  std::string resp = actor.BuildBot();
+  std::string resp = actor.BuildBot(s.variant);
   if (IsErrorResponse(resp)) {
-    SPDLOG_WARN("BuildBot rejected: {}", resp);
+    SPDLOG_WARN("BuildBot({}) rejected: {}", json::VariantName(s.variant), resp);
+    FlagIfBusy(state, resp); // cached job_id lagged — back off, don't re-issue
     return Step::Done;
   }
   state.job_id = ParseJobId(resp);
   s.issued = true;
-  SPDLOG_INFO("bot build");
+  SPDLOG_INFO("bot build {}", json::VariantName(s.variant));
   return Step::Issued;
+}
+
+template <class Actor>
+inline Step ExecuteCrafting(IntentCrafting &s, BotState &state, Actor &actor,
+                            World &world) {
+  if (s.issued)
+    return Step::Done;
+  const json::CraftRecipe *recipe = nullptr;
+  if (s.recipe_id >= 0 && s.recipe_id < (int)world.config().craft_recipes.size())
+    recipe = &world.config().craft_recipes[s.recipe_id];
+  if (!recipe)
+    return Step::Done;
+  if (state.energy < recipe->craft_energy)
+    return Step::Waiting;
+  for (const auto &in : recipe->inputs) {
+    int have = 0;
+    for (const auto &c : state.cargo)
+      if (c.id == in.id)
+        have += c.amount;
+    if (have < in.amount)
+      return Step::Done; // inputs slipped away (consumed by a prior craft)
+  }
+  std::string resp = actor.Craft(s.recipe_id);
+  if (IsErrorResponse(resp)) {
+    SPDLOG_WARN("Craft({}) rejected: {}", s.recipe_id, resp);
+    FlagIfBusy(state, resp); // cached job_id lagged — back off, don't re-issue
+    return Step::Done;
+  }
+  state.job_id = ParseJobId(resp);
+  s.issued = true;
+  SPDLOG_INFO("bot craft recipe {} ({})", s.recipe_id, recipe->name);
+  return Step::Issued;
+}
+
+template <class Actor>
+inline Step ExecuteRelocating(IntentRelocating &s, BotState &state,
+                              Actor &actor, World &world) {
+  AdvanceRoute(s.route, state.position);
+  if (state.position == s.dest || s.route.complete())
+    return Step::Done;
+  if (state.energy < world.NextStepMoveEnergy(s.route.next()))
+    return Step::Waiting;
+  return IssueMove(actor, state, world, s.route.next(), "relocate");
 }
 
 } // namespace detail
@@ -385,6 +530,10 @@ inline Step ExecuteIntent(Intent &intent, BotState &state, Actor &actor,
           return detail::ExecuteDelivering(s, state, actor, world);
         else if constexpr (std::is_same_v<T, IntentBuildingBot>)
           return detail::ExecuteBuildingBot(s, state, actor, world);
+        else if constexpr (std::is_same_v<T, IntentCrafting>)
+          return detail::ExecuteCrafting(s, state, actor, world);
+        else if constexpr (std::is_same_v<T, IntentRelocating>)
+          return detail::ExecuteRelocating(s, state, actor, world);
         return Step::Waiting;
       },
       intent);

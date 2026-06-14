@@ -9,6 +9,7 @@
 #include "json/map_config.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 namespace miningbots::client {
 
@@ -23,6 +24,47 @@ struct StrategyParams {
   int return_margin{80};  // energy slack on top of the return-trip estimate
   float safety_factor{1.1f};   // low → greedy Harvest entry (S3)
   int harvest_threshold{80};   // total Remaining mass below which we force Harvest
+
+  // --- Run 2 fleet plan (size-derived) ------------------------------------
+  // Build order is Scouts → a few plain miners → the advanced-miner fleet, then
+  // craft everything. Haulers are disabled for now (target 0). Scouts buff
+  // mining clusters; plain miners give early tier-1 throughput cheaply so we can
+  // afford the advanced fleet sooner.
+  int target_advanced_miners{4};
+  int target_basic_miners{3};      // plain MiningBots built before the adv fleet
+  int target_haulers{0};           // haulers OFF for now
+  int target_scouts{0};            // scouts OFF — factories scan in early phases
+  // Extra factories beyond the original (the "assembler"). These act as
+  // refineries: they mass-craft intermediates in parallel and dock with the
+  // assembler to hand them over. Built as soon as affordable.
+  // DROPPED to 0 (was 2). Batch data was unambiguous: single factory scored
+  // 14-18 Rocket Parts, but as soon as a 2nd factory was built the run collapsed
+  // to ~2 — its 400-Vibranium price + the mining diverted to fund it starve the
+  // rocket chain, and a refinery only crafts Steel/Composite while the real
+  // binding constraint every game was Unobtanium (which it cannot help with).
+  // Harden the single assembler instead.
+  int target_extra_factories{0};
+  // A refinery ships its cargo to the assembler once it holds this many crafted
+  // intermediates (Steel/Composite). The assembler concentrates the scarce
+  // Silicon and assembles the Silicon-dependent finals (Circuit/Reactor/Rocket).
+  int refinery_ship_threshold{20};
+  // Keep at least this much of every still-needed raw in the factory bin; a raw
+  // below it is treated as scarce so miners top it up (stops the binding rare
+  // input — e.g. Unobtanium — from starving while common raws overstock).
+  int factory_raw_buffer{30};
+  int hauler_deliver_fraction{60}; // % of cargo cap at which a hauler heads home
+  // Scout "leash": extra slack beyond buff radius before a scout re-chases the
+  // (moving) miner-cluster centroid. Hysteresis so a jittering centroid doesn't
+  // make the scout ping-pong on the spot every tick.
+  int scout_leash_slack{3};
+
+  // --- Run 2 mobile factory (E4) ------------------------------------------
+  int relocate_min_gain{8};   // min tiles of haul saving to justify a move
+  int relocate_cooldown{40};  // ticks between factory relocations (anti-thrash)
+  // The factory only relocates when it has nothing to build/craft right now AND
+  // its energy is at least this % of max — so a move never starves the next
+  // craft (spending energy on moves was causing crafting stalls).
+  int relocate_energy_frac{90};
 
   // Scan scoring weights (§7).
   float scan_alpha{0.5f};   // distance penalty
@@ -44,6 +86,29 @@ struct StrategyParams {
     // cells → 3 total on 30x30, growing to 8 on a large map.
     long area = (long)c.max_x * (long)c.max_y;
     p.max_miners_hard = (int)std::max(2L, std::min(8L, area / 300));
+    // Run 2 fleet, scaled to map area (100x100 → ~6 advanced, 3 haulers, 2
+    // scouts; tiny maps stay lean to avoid factory-tile gridlock).
+    // A SMALL advanced-miner fleet is enough to supply Silicon (you need ~40
+    // Silicon total for 20 rockets, which 2-3 miners cover). A big fleet just
+    // inflates Composite/Steel demand and starves the chain that builds it.
+    // EXACTLY ONE advanced miner. Batch data: 1 adv miner → 18 Rockets; 3 →
+    // 10. Each extra advanced miner costs 10 Steel + 10 Composite — the very
+    // intermediates a Rocket Part needs — to mine more Silicon, which is NEVER
+    // the binding constraint (that is Unobtanium, a tier-1 raw any plain miner
+    // can dig). One advanced miner supplies all the Silicon 20 Rockets need;
+    // every extra one cannibalises rocket crafting. Plain miners (cheap, paid in
+    // raw Vibranium, no crafted intermediates) carry the Unobtanium/raw bulk.
+    p.target_advanced_miners = 1;
+    p.target_basic_miners = (int)std::max(3L, std::min(5L, area / 2000));
+    p.target_haulers = 0; // disabled for now
+    p.target_scouts = 0;  // disabled — the single factory scans early
+    p.target_extra_factories = 0; // single-assembler plan (2nd factory tanked the
+                                  // run 14-18 → ~2; see the field-default comment)
+    // A/B override: set MB_EXTRA_FACTORIES=N to re-enable refineries for a
+    // comparison run WITHOUT recompiling. Default (unset) stays single-assembler.
+    if (const char *e = std::getenv("MB_EXTRA_FACTORIES"))
+      p.target_extra_factories = std::atoi(e);
+    p.relocate_min_gain = std::max(4, diag / 12);
     return p;
   }
 };

@@ -25,6 +25,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace miningbots::client {
@@ -38,6 +39,11 @@ struct BotState {
   Energy_t energy{0};
   JobId job_id{0};
   std::vector<json::ResourceChunk> cargo;
+  // Transient (NOT from the server): set by the execute layer when the server
+  // rejects an action with kBotAlreadyHasJob — our cached job_id lagged and the
+  // bot is actually busy. The commander backs the bot off for a few updates
+  // instead of hammering the same command (the move-reissue loop).
+  bool server_busy{false};
 };
 
 class World {
@@ -53,15 +59,37 @@ public:
     for (const auto &w : config_.win_condition)
       if (w.amount > 0)
         quota_required[w.id] = w.amount;
+    // Tiles worth tracking are those carrying a *mineable* resource (rarity > 0
+    // and a positive mine amount). In Run 2 the win condition is a crafted good
+    // (Rocket Part), so we can no longer key tracking off quota_required — we'd
+    // track nothing. Tracking the mineable raws instead is what feeds the
+    // supply-chain demand model.
+    for (ResourceId id = 0; id < config_.resource_configs.size(); ++id) {
+      const auto &rc = config_.resource_configs[id];
+      if (rc.rarity > 0.0f && rc.mine_amount_per_interval > 0)
+        tracked_resources.insert(id);
+    }
+    // Defensive: any win-condition resource that is itself mineable (Run-1
+    // servers) must stay tracked so the old behaviour still works.
+    for (const auto &[id, req] : quota_required)
+      if (id < config_.resource_configs.size() &&
+          config_.resource_configs[id].mine_amount_per_interval > 0 &&
+          config_.resource_configs[id].rarity > 0.0f)
+        tracked_resources.insert(id);
   }
 
   void Ingest(const json::Update &update) {
     if (our_player_id == 0)
       our_player_id = update.player_id;
+    ++update_seq_;
     IngestBots(update.bot_updates);
     IngestLand(update.land_updates);
     IngestJobs(update.job_updates);
   }
+
+  // Monotonic count of server updates ingested — a coarse clock the commander
+  // uses to time short per-bot back-offs (no wall clock in the hot path).
+  uint64_t update_seq() const { return update_seq_; }
 
   // -------- grid queries (flat-array backed) ------------------------------
 
@@ -181,6 +209,64 @@ public:
     return 20;
   }
 
+  // -------- Run 2: resource tier & per-variant stats ----------------------
+
+  uint8_t ResourceTier(ResourceId r) const {
+    if (r < config_.resource_configs.size())
+      return config_.resource_configs[r].mine_tier;
+    return 1;
+  }
+
+  bool CanMine(json::Variant v) const {
+    if (const auto *vc = config_.VariantOf(v))
+      return vc->can_mine;
+    // Run-1 fallback: only mining bots mine.
+    return v == json::Variant::kMiningBot;
+  }
+
+  bool CanMineTier2(json::Variant v) const {
+    if (const auto *vc = config_.VariantOf(v))
+      return vc->can_mine_tier2;
+    return false;
+  }
+
+  // Cargo cap in kg; a large sentinel for "unlimited" (factory, or no config).
+  int CargoCapacity(json::Variant v) const {
+    if (const auto *vc = config_.VariantOf(v))
+      return vc->cargo_capacity < 0 ? kUnlimitedCargo : vc->cargo_capacity;
+    return kUnlimitedCargo;
+  }
+
+  Kilometer ScanRadiusOf(json::Variant v) const {
+    if (const auto *vc = config_.VariantOf(v); vc && vc->scan_radius > 0)
+      return vc->scan_radius;
+    return config_.action_scan_radius;
+  }
+
+  Kilometer ScanMaxDistOf(json::Variant v) const {
+    if (const auto *vc = config_.VariantOf(v); vc && vc->scan_max_distance > 0)
+      return vc->scan_max_distance;
+    return config_.action_scan_max_distance;
+  }
+
+  Kilometer BuffRadiusOf(json::Variant v) const {
+    if (const auto *vc = config_.VariantOf(v))
+      return vc->buff_radius;
+    return 0;
+  }
+
+  bool IsRun2() const { return !config_.craft_recipes.empty(); }
+
+  int CountVariant(json::Variant v) const {
+    int n = 0;
+    for (const auto &[id, st] : our_bots)
+      if (st.variant == v)
+        ++n;
+    return n;
+  }
+
+  static constexpr int kUnlimitedCargo = 1 << 20;
+
   Energy_t MaxMoveEnergy() const {
     Energy_t mx = 40;
     for (const auto &t : config_.terrain_configs)
@@ -196,11 +282,29 @@ public:
     return MaxMoveEnergy();
   }
 
-  bool InScanRange(json::Position from, json::Position center) const {
-    int d = config_.action_scan_max_distance;
-    int dx = (int)from.x - (int)center.x;
-    int dy = (int)from.y - (int)center.y;
-    return dx * dx + dy * dy <= d * d;
+  // Scan reach is PER-VARIANT (a MiningBot reaches 7) and the server measures it
+  // as MANHATTAN distance. Empirically, scans at logged Manhattan 6-7 still get
+  // rejected while ≤5 always pass — the bot's real (server-side) position lags
+  // our last update by a tile or two, so a scan issued at the reported boundary
+  // is out of range by the time the server processes it. Hold back a 2-tile
+  // SAFETY MARGIN so a scan is only issued when it is in range even after that
+  // lag. (Margin chosen from the observed 6/7-reject cutoff.)
+  static constexpr int kScanSafetyMargin = 2;
+  bool InScanRange(json::Position from, json::Position center,
+                   json::Variant v) const {
+    int d = std::max(1, (int)ScanMaxDistOf(v) - kScanSafetyMargin);
+    int dx = std::abs((int)from.x - (int)center.x);
+    int dy = std::abs((int)from.y - (int)center.y);
+    return dx + dy <= d;
+  }
+
+  // A scan center the server rejected as out-of-range even though our local
+  // check passed (the nearest reachable approach is past true range — an
+  // edge/walled center). Blacklisted so the scan picker never re-chooses it and
+  // loops a miner onto the same doomed scan (one bad center caused 20+ rejects).
+  void MarkScanUnreachable(json::Position p) { scan_unreachable_.insert(p); }
+  bool ScanUnreachable(json::Position p) const {
+    return scan_unreachable_.count(p) > 0;
   }
 
   // -------- accessors -----------------------------------------------------
@@ -212,9 +316,11 @@ public:
   // -------- public data ---------------------------------------------------
 
   PlayerId our_player_id{0};
-  BotId factory_id{0};
+  BotId factory_id{0};   // the ASSEMBLER (holds the win); == assembler_id
   json::Position factory_pos{0, 0};
-  std::vector<json::ResourceChunk> factory_cargo;
+  std::vector<json::ResourceChunk> factory_cargo; // the assembler's cargo
+  BotId assembler_id{0};            // stable: first factory ever seen
+  std::vector<BotId> factory_ids;   // all our factories (assembler + refineries)
 
   std::unordered_map<BotId, BotState> our_bots;
   std::unordered_map<BotId, json::Position> enemy_bots;
@@ -230,7 +336,12 @@ public:
   std::unordered_map<json::Position, json::ResourceChunk> blockers;
 
   std::unordered_map<ResourceId, int> quota_required;
+  // Mineable raw resources we record on the map (set once at startup). Drives
+  // resource_tiles ingestion in place of quota_required (Run 2).
+  std::unordered_set<ResourceId> tracked_resources;
   std::unordered_map<JobId, json::JobUpdate> jobs;
+  // Scan centers the server rejected as out-of-range (see MarkScanUnreachable).
+  std::unordered_set<json::Position> scan_unreachable_;
 
 private:
   void IngestBots(const std::vector<json::BotUpdate> &updates) {
@@ -245,11 +356,21 @@ private:
       state.energy = u.current_energy;
       state.job_id = u.current_job_id;
       state.cargo = u.cargo;
+      state.server_busy = false; // fresh server truth — clear the transient flag
       if (u.variant == json::Variant::kFactoryBot) {
-        factory_id = u.id;
-        factory_pos = u.position;
-        factory_cargo = u.cargo;
+        if (std::find(factory_ids.begin(), factory_ids.end(), u.id) ==
+            factory_ids.end())
+          factory_ids.push_back(u.id);
+        if (assembler_id == 0)
+          assembler_id = u.id; // first factory seen = the assembler (stable)
       }
+    }
+    // The assembler is authoritative for win/crafting accounting. Derive its
+    // tracked fields from our_bots (its cargo persists across delta updates).
+    if (assembler_id != 0 && our_bots.count(assembler_id)) {
+      factory_id = assembler_id;
+      factory_pos = our_bots[assembler_id].position;
+      factory_cargo = our_bots[assembler_id].cargo;
     }
   }
 
@@ -281,7 +402,7 @@ private:
 
       std::vector<json::ResourceChunk> needed;
       for (const auto &r : land.resources)
-        if (r.amount > 0 && quota_required.count(r.id))
+        if (r.amount > 0 && tracked_resources.count(r.id))
           needed.push_back(r);
       if (!needed.empty())
         resource_tiles[land.position] = std::move(needed);
@@ -314,6 +435,7 @@ private:
   Kilometer max_x_{0};
   Kilometer max_y_{0};
   size_t cells_{0};
+  uint64_t update_seq_{0}; // monotonic server-update counter (coarse clock)
 
   std::vector<uint8_t> known_;       // 1 = revealed
   std::vector<uint8_t> traversable_; // valid where known_
