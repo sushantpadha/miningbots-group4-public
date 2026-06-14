@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../base_types.h"
+#include "base_types.h"
 #include "bot_update.h"
 #include "game_status.h"
 #include "job_update.h"

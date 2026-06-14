@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../base_types.h"
+#include "base_types.h"
 #include "position.h"
 #include "resource_chunk.h"
 #include "json/variant.h"
