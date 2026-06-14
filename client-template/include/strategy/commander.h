@@ -271,6 +271,21 @@ private:
     auto stockpile = [&]() -> Intent {
       return TryMine(id, state, world, nav, pred_any, /*ignore_demand=*/true);
     };
+    // Endgame surplus-builder: when we want an opportunistic 2nd factory but
+    // can't yet afford it, spare miners stockpile its dominant cost raw
+    // (Vibranium). Uses only idle capacity (this rung sits below all demand
+    // mining), so it never starves the rocket chain — it just converts the
+    // assembler's energy-bound idle time into the Vibranium that funds the
+    // factory that then parallelises the crunch.
+    auto stockpile_factory_raw = [&]() -> Intent {
+      if (!OpportunisticFactoryWanted(world))
+        return IntentIdle{};
+      ResourceId want = FactoryDominantCostRaw();
+      auto pred_factory_raw = [&](ResourceId r) {
+        return CanMineResource(world, v, r) && r == want;
+      };
+      return TryMine(id, state, world, nav, pred_factory_raw, /*ignore_demand=*/true);
+    };
     auto scout = [&]() -> Intent { return MakeScouting(id, state, world, nav); };
     auto dig = [&](const std::function<bool(ResourceId)> &pred) -> Intent {
       return TryDig(id, state, world, nav, pred);
@@ -337,6 +352,9 @@ private:
                 // (the known rare Unobtanium/Vibranium tiles are mined out), go
                 // reveal new deposits rather than over-mining common raws.
                 [&] { return scout(); },
+                // Spare capacity banks Vibranium toward an opportunistic 2nd
+                // factory (endgame only); falls through to generic stockpile.
+                [&] { return stockpile_factory_raw(); },
                 [&] { return stockpile(); },
                 [&] { return regroup(); }}; // un-strand idle miners
     } else { // Converge — get everything home; only mine a genuine shortfall.

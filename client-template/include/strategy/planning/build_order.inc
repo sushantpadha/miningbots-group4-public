@@ -45,6 +45,11 @@
     if (params_.target_extra_factories > 0)
       steps.push_back(
           {json::Variant::kFactoryBot, 1 + params_.target_extra_factories, false});
+    // Opportunistic endgame factory: if we ALREADY hold the surplus to pay for a
+    // 2nd factory and still finish the rocket chain, build it now to parallelise
+    // the crafting crunch. Independent of the planned build order / target count.
+    if (OpportunisticFactoryAffordable(world))
+      return json::Variant::kFactoryBot;
     for (const Step &s : steps) {
       if (world.CountVariant(s.v) >= s.target)
         continue;
@@ -126,6 +131,89 @@
       if (world.FactoryHolding(cost.id) < cost.amount)
         return false;
     return !config_.BuildCost(v).empty();
+  }
+
+  // ---- Opportunistic endgame 2nd factory (surplus-funded, never banked) -----
+  // The endgame crafting crunch (1→20 Rockets ≈ 150 s) is energy-bound at the
+  // single assembler; a 2nd factory parallelises it. Built ONLY from genuine
+  // surplus so it can never starve the chain. See docs/endgame-2nd-factory-*.md.
+
+  // kg of raw `raw` consumed to craft ONE `out` through the recipe DAG.
+  int RawPerUnit(ResourceId out, ResourceId raw, int depth = 0) const {
+    if (depth > 6)
+      return 0;
+    int rid = RecipeIdFor(out);
+    if (rid < 0)
+      return out == raw ? 1 : 0; // `out` is itself a raw
+    int total = 0;
+    for (const auto &in : config_.craft_recipes[rid].inputs)
+      total += in.amount * RawPerUnit(in.id, raw, depth + 1);
+    return total;
+  }
+
+  // Rocket Parts still to make (win target minus what the assembler holds).
+  int RemainingFinals(const World &world) const {
+    int target =
+        config_.win_condition.empty() ? 0 : config_.win_condition.front().amount;
+    return std::max(0, target - world.FactoryHolding(FinalGoodId()));
+  }
+
+  // The factory's dominant cost raw (the 400-unit line = Vibranium): what spare
+  // miners stockpile toward.
+  ResourceId FactoryDominantCostRaw() const {
+    ResourceId best = 0;
+    int amt = -1;
+    for (const auto &c : config_.BuildCost(json::Variant::kFactoryBot))
+      if (c.amount > amt) {
+        amt = c.amount;
+        best = c.id;
+      }
+    return best;
+  }
+
+  // Build the opportunistic factory NOW? Only when the assembler ALREADY holds
+  // the full build cost PLUS every remaining Rocket's share of each cost raw — so
+  // even if mining stopped the instant we pay, the chain still finishes. Pure
+  // surplus: never banks, never diverts demand mining, so it cannot reproduce the
+  // starvation that sank the planned 2nd factory. On Vibranium-poor maps the
+  // surplus never appears and this simply never fires.
+  bool OpportunisticFactoryAffordable(const World &world) const {
+    if (!world.IsRun2())
+      return false;
+    if (world.CountVariant(json::Variant::kFactoryBot) >= 2)
+      return false;
+    if (world.CountVariant(json::Variant::kAdvancedMinerBot) < 1)
+      return false;
+    auto cost = config_.BuildCost(json::Variant::kFactoryBot);
+    if (cost.empty())
+      return false;
+    int rem = RemainingFinals(world);
+    if (rem <= 0)
+      return false; // already (essentially) won — no payoff
+    for (const auto &c : cost) {
+      int chain_reserve = RawPerUnit(FinalGoodId(), c.id) * rem;
+      if (world.FactoryHolding(c.id) < c.amount + chain_reserve)
+        return false;
+    }
+    return true;
+  }
+
+  // True while we WANT the opportunistic factory but can't yet afford it. Spare
+  // (stockpiling) miners use this to fetch Vibranium and build the surplus —
+  // safe because it only consumes idle capacity (the assembler is energy-bound,
+  // not raw-bound, during the crunch).
+  bool OpportunisticFactoryWanted(const World &world) const {
+    if (!world.IsRun2())
+      return false;
+    if (world.CountVariant(json::Variant::kFactoryBot) >= 2)
+      return false;
+    if (world.CountVariant(json::Variant::kAdvancedMinerBot) < 1)
+      return false;
+    if (config_.BuildCost(json::Variant::kFactoryBot).empty())
+      return false;
+    // Only once Rocket Parts are flowing (the crunch), never during the ramp.
+    return world.FactoryHolding(FinalGoodId()) >= 1 &&
+           !OpportunisticFactoryAffordable(world);
   }
 
   // Run-1 EV gate: a new miner must mine back its cost before the game ends.
