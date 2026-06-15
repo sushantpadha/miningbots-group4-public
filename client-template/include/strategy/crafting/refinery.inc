@@ -179,6 +179,9 @@
   std::optional<json::Position> RefineryStation(BotId id, const BotState &state,
                                                 World &world,
                                                 const Nav &nav) const {
+    if (params_.colocate_factories)
+      return std::nullopt; // exp8: stay stacked on the assembler — miners
+                           // balance-feed both, intermediates transfer instantly
     if (world.assembler_id == 0)
       return std::nullopt;
     auto ait = world.our_bots.find(world.assembler_id);

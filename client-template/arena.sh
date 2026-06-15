@@ -5,13 +5,13 @@
 # Names: a, b, c. Pass the same binary for self-play or different for A/B.
 set -e
 HOST=trainers.tnkr.be
-PORT=35001
+PORT=35004
 DIR="$(cd "$(dirname "$0")" && pwd)"
 PC="$DIR/config/player_config.json"
 SC="$DIR/config/server_config.json"
-KEYS_a=1993199023
-KEYS_b=3456024520
-KEYS_c=3679553313
+KEYS_a=922612440
+KEYS_b=3128012265
+KEYS_c=3811805398
 
 # Match a flag only the running clients carry (not this script's own args).
 pkill -9 -f 'allow-double-specify' 2>/dev/null || true

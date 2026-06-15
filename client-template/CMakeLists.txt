@@ -139,14 +139,27 @@ set(CLIENT_LIBRARIES ixwebsocket cpr OpenSSL::SSL OpenSSL::Crypto)
 #target_include_directories(mb-server PRIVATE include)
 #target_link_libraries(mb-server ${BASE_LIBRARIES} ${SERVER_LIBRARIES})
 
-target_include_directories(mb-client PRIVATE external)
-target_include_directories(mb-client PRIVATE include)
+# The strategy brain is split into logical module folders so alternate approaches
+# can be swapped in (crafting/, mining/, routing/, scanning/, planning/, intent/).
+# Every module dir is on the include path, so unqualified #includes resolve
+# regardless of which folder a header lives in.
+set(MB_INCLUDE_DIRS
+    include
+    include/core
+    include/strategy
+    include/strategy/intent
+    include/strategy/planning
+    include/strategy/crafting
+    include/strategy/mining
+    include/strategy/routing
+    include/strategy/scanning)
+target_include_directories(mb-client PRIVATE external ${MB_INCLUDE_DIRS})
 target_link_libraries(mb-client PRIVATE ${BASE_LIBRARIES} ${CLIENT_LIBRARIES})
 
 # Unit tests for the strategy modules. Header-only + a MockBot test-double, so
 # no client/network libraries are linked (ExecuteIntent is templated on actor).
 add_executable(mb-tests test/test_strategy.cc test/test_commander.cc)
-target_include_directories(mb-tests PRIVATE external include)
+target_include_directories(mb-tests PRIVATE external ${MB_INCLUDE_DIRS})
 target_link_libraries(mb-tests PRIVATE ${BASE_LIBRARIES})
 gtest_discover_tests(mb-tests)
 

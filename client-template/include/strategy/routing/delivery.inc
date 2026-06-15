@@ -23,7 +23,24 @@
       // refinery starved). Nearest-factory also splits the Steel/Composite
       // crafting load across both factories with the least travel — addressing
       // both the idle-refinery and the miners-move-too-much problems at once.
-      if (world.factory_ids.size() > 1) {
+      if (world.factory_ids.size() > 1 && params_.colocate_factories) {
+        // exp8: factories are STACKED — distance ties everywhere, so route the
+        // raw load to the one holding the LEAST cargo. That balance-feeds both
+        // so both keep crafting Steel/Composite in parallel (delivering only to
+        // the assembler leaves the refinery starved → refCraft=0, the exp4 bug).
+        int best_load = 1 << 30;
+        for (BotId fid : world.factory_ids) {
+          auto it = world.our_bots.find(fid);
+          if (it == world.our_bots.end())
+            continue;
+          int load = TotalCargo(it->second);
+          if (load < best_load) {
+            best_load = load;
+            dest_id = fid;
+            dest_pos = it->second.position;
+          }
+        }
+      } else if (world.factory_ids.size() > 1) {
         double best = std::hypot((double)state.position.x - dest_pos.x,
                                  (double)state.position.y - dest_pos.y);
         for (BotId fid : world.factory_ids) {

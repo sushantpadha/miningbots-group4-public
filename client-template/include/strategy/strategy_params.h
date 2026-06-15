@@ -75,6 +75,11 @@ struct StrategyParams {
   // haul); flip on for tuning / larger maps.
   bool far_tile_accumulation{false};
 
+  // exp8: keep extra factories stacked on the assembler (parallel crafting with
+  // instant transfer) instead of stationing them out. A/B via MB_COLOCATE=1.
+  bool colocate_factories{false};
+
+
   static StrategyParams Derive(const json::MapConfig &c) {
     StrategyParams p;
     int diag = (int)c.max_x + (int)c.max_y;
@@ -99,7 +104,17 @@ struct StrategyParams {
     // every extra one cannibalises rocket crafting. Plain miners (cheap, paid in
     // raw Vibranium, no crafted intermediates) carry the Unobtanium/raw bulk.
     p.target_advanced_miners = 1;
-    p.target_basic_miners = (int)std::max(3L, std::min(5L, area / 2000));
+    // exp3 (2026-06-15): 1 plain miner wins 4/4 clean at k20~4058 vs the old
+    // 3-5 default's ~5460 (-26% ticks), and raws stay un-starved (Unob 0-4 left).
+    // Fewer miners = less cargo counted as InFlight, so NetDemand stays accurate
+    // and the assembler never mis-prioritises the crunch. Don't drop to 0 — the
+    // lone adv miner can't cover all tier-1 raws plus Silicon.
+    p.target_basic_miners = 1;
+    // A/B overrides (no recompile): MB_ADV_MINERS / MB_BASIC_MINERS.
+    if (const char *e = std::getenv("MB_ADV_MINERS"))
+      p.target_advanced_miners = std::atoi(e);
+    if (const char *e = std::getenv("MB_BASIC_MINERS"))
+      p.target_basic_miners = std::atoi(e);
     p.target_haulers = 0; // disabled for now
     p.target_scouts = 0;  // disabled — the single factory scans early
     p.target_extra_factories = 0; // single-assembler plan (2nd factory tanked the
@@ -108,6 +123,12 @@ struct StrategyParams {
     // comparison run WITHOUT recompiling. Default (unset) stays single-assembler.
     if (const char *e = std::getenv("MB_EXTRA_FACTORIES"))
       p.target_extra_factories = std::atoi(e);
+    // exp8 (A/B): co-located parallel crafting. The extra factory STAYS stacked
+    // on the assembler (instant transfer, 0 haul) and offloads Steel/Composite so
+    // the assembler's energy goes to the Silicon-gated finals. Plain miners
+    // balance-feed both stacked factories. MB_COLOCATE=1 (use with EXTRA_FACTORIES).
+    if (const char *e = std::getenv("MB_COLOCATE"))
+      p.colocate_factories = std::atoi(e) != 0;
     p.relocate_min_gain = std::max(4, diag / 12);
     return p;
   }

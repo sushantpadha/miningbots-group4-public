@@ -89,6 +89,7 @@ public:
     Nav factory_nav =
         world.factory_id != 0 ? Bfs(world.factory_pos, world) : Nav{};
     plan_ = BuildProductionPlan(world, targets_);
+    MaybeScaleHaulers(world);
     // Monotonic: the phase only ever advances (Bootstrap → Expand → Converge),
     // never regresses — this is what kills the Bootstrap↔Converge oscillation
     // that came from net-demand briefly dipping to 0 as cargo moved in flight.
@@ -403,7 +404,11 @@ private:
     // picked every tick and Circuit was NEVER crafted → 0 Rockets despite ample
     // Vibranium/Silicon (the g3 zero-rocket bug). CraftToProduce also ignores the
     // global intermediate netting, so a stranded Composite can't deadlock it.
-    else if (plan_.NetDemand(FinalGoodId()) > 0)
+    // Gate on GROUND TRUTH (finals still owed), NOT plan_.NetDemand(Rocket): the
+    // InFlight netting can falsely zero NetDemand(Rocket) at the last unit (e.g.
+    // 19/20 held) → CraftToProduce is skipped, the greedy fallback crafts a stray
+    // Circuit, then idles with full energy and ample raws → stuck at 19 forever.
+    else if (RemainingFinals(world) > 0)
       recipe = CraftToProduce(world, FinalGoodId(), FactoryEnergy(world), bank);
     // Fallback: rocket chain raw-starved (a needed raw not yet mined) → keep the
     // factory useful by crafting any other feasible in-demand intermediate rather
@@ -443,6 +448,48 @@ private:
     //    to scan: that burns movement+scan energy the next craft needs, and the
     //    miners already reveal the map as they explore to mine.
     return IntentIdle{};
+  }
+
+  // Reactive haul scaling. The flat 1-miner default wins on compact maps, but a
+  // boxed/distant spawn can put the rocket chain's binding tier-1 raw (Unobtanium
+  // — 1 per Reactor Core) on a supply line one miner can't keep full → the
+  // assembler stalls (observed: stuck at 14, Unob starved, while Granite/Silicon
+  // overstocked; and chronic Unob=1-4 dragging k10 to 6380).
+  //
+  // The precise starvation signal is NOT "a raw == 0" (healthy crunches flicker
+  // through 0 just-in-time). It is: the assembler WANTS the next Rocket, has the
+  // ENERGY to craft, but CraftToProduce is blocked on a missing RAW — i.e. it
+  // returns nullopt with bank==false. When that holds continuously past the ramp
+  // for a sustained window, one miner isn't keeping the supply line full → add a
+  // plain miner for haul redundancy. Monotonic + capped, so a healthy map (where
+  // the assembler keeps crafting) never leaves basic_miners=1.
+  void MaybeScaleHaulers(const World &world) {
+    if (!world.IsRun2() || world.factory_id == 0)
+      return;
+    if (world.CountVariant(json::Variant::kAdvancedMinerBot) < 1)
+      return; // still ramping — raws are legitimately lean here
+    if (RemainingFinals(world) <= 0 || world.FactoryHolding(FinalGoodId()) < 1)
+      return; // won, or no Rocket yet (ramp) — not a crunch starvation
+    bool bank = false;
+    auto recipe = CraftToProduce(world, FinalGoodId(), FactoryEnergy(world), bank);
+    bool raw_blocked = !recipe && !bank; // can't craft, and NOT just energy-banking
+    uint64_t seq = world.update_seq();
+    if (!raw_blocked) {
+      starve_since_seq_ = 0;
+      return;
+    }
+    if (starve_since_seq_ == 0) {
+      starve_since_seq_ = seq; // starvation just began — start the clock
+      return;
+    }
+    constexpr uint64_t kStarveWindow = 200; // server ticks of CONTINUOUS raw-block
+    int cap = std::min(3, params_.max_miners_hard);
+    if (seq - starve_since_seq_ >= kStarveWindow && targets_.basic_miners < cap) {
+      ++targets_.basic_miners;
+      starve_since_seq_ = seq; // require another full window before the next bump
+      SPDLOG_INFO("commander: rocket chain raw-blocked ≥{} ticks → basic_miners={}",
+                  kStarveWindow, targets_.basic_miners);
+    }
   }
 
   // Hauler: a mobile depot. Bulk-deliver to the factory when laden (or in
@@ -827,6 +874,7 @@ private:
   Phase last_logged_phase_{Phase::Bootstrap};
   Phase phase_floor_{Phase::Bootstrap}; // monotonic: phase only advances
   int relocate_cd_{0};
+  uint64_t starve_since_seq_{0}; // when a binding tier-1 raw first hit 0 (0=none)
 
   friend struct CommanderPeer;
 };
