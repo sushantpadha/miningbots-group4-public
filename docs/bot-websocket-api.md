@@ -151,7 +151,7 @@ Treat `bot_updates`, `job_updates`, and `land_updates` as partial state updates.
 | `Energy_t` | integer | Bot energy. Energy is spent by actions and recharged by the server over time. |
 | `Position` | object | Grid position with integer fields `{ "x": number, "y": number }`. Coordinates are zero-based. |
 | `ResourceChunk` | object | Resource quantity with integer fields `{ "id": number, "amount": number }`. The `id` refers to an entry in `resource_configs` from `/map_config`. |
-| `Variant` | string enum | Bot type. Initial rules use `kFactoryBot` and `kMiningBot`. |
+| `Variant` | string enum | Bot type. Known values: `kFactoryBot`, `kMiningBot`, `kAdvancedMinerBot`, `kHaulerBot`, `kScoutBot`, `kDisruptorBot`. |
 | `UpdateType`, `Action`, `JobStatus` | string enum | Named protocol enums. Compare them as strings if your language does not have generated enum support. |
 | `boolean` | boolean | JSON `true` or `false`. |
 | array | array | Ordered JSON list. Arrays may be empty. |
@@ -216,7 +216,7 @@ Unrevealed tiles are simply absent from your local map until the server sends a 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `id` | `JobId` | Unique job id. This matches the `job_id` returned by a successful HTTP action request. |
-| `action` | `Action` | Action being performed by the job. Initial rules use `kMove`, `kScan`, `kMine`, `kTransfer`, and `kBuildBot`. `kNoAction` is a default value and should not be treated as a useful job. Ignore unfamiliar action names until instructors introduce them. |
+| `action` | `Action` | Action being performed by the job. Known values: `kMove`, `kScan`, `kMine`, `kTransfer`, `kBuildBot`, `kCraft`, `kExplode`, `kBuy`, `kSell`. `kNoAction` is a default value and should not be treated as a useful job. Ignore unfamiliar action names. |
 | `status` | `JobStatus` | Current job state. See [Job Statuses](#job-statuses). |
 | `target_position` | `Position` | Action-dependent target position. For move this is the destination; for scan this is the scan center; for mine this is the resource tile. For transfer, use `target_id` as the destination bot and treat `target_position` as request context only. For jobs that do not use a map target, this field may be a default position and should be ignored. |
 | `target_id` | `Id` | Extra target id used by some job types. For transfer it is the destination bot id. For build jobs, participants should treat it as server bookkeeping. For jobs that do not need an extra id, treat `0` as unused. |
@@ -253,3 +253,62 @@ Keep three local tables:
 For each `kTickUpdate`, merge every received object into the matching table. Missing objects do not mean deletion; they only mean the server did not include that object in this update. Job statuses such as `kCompleted`, `kCancelledInsufficientEnergy`, and `kCancelled` mean the job has ended, but keeping a short-lived record of completed and cancelled jobs can make debugging easier.
 
 Design your parser to ignore unknown object fields and unfamiliar enum values. Instructors may introduce rule extensions during the bootcamp, and robust clients should keep running when the server sends extra information they do not yet use.
+
+## Market Data Websocket (`/trades`)
+
+This is a separate public feed for market data. It is not the player `/update` stream.
+
+### Endpoint
+
+```text
+ws://<host>:<port>/trades
+```
+
+### Subscription
+
+After connecting, send a text frame containing:
+
+```json
+{ "game_id": 1477870032 }
+```
+
+### Messages received
+
+**Market snapshot** — sent immediately on subscribe and again each time the NPC market maker refreshes (approximately every 10 seconds after the first ~30 seconds of the match):
+
+```json
+{
+  "resources": [
+    {
+      "resource_id": 1,
+      "fair_price": 7,
+      "bids": [
+        { "id": 4210, "resource_id": 1, "side": "bid", "quantity": 10, "price_per_unit": 6 }
+      ],
+      "asks": [
+        { "id": 4211, "resource_id": 1, "side": "ask", "quantity": 10, "price_per_unit": 8 }
+      ]
+    }
+  ]
+}
+```
+
+**Trade event** — sent each time a fill occurs anywhere on the market:
+
+```json
+{
+  "resource_id": 1,
+  "side": "ask",
+  "quantity": 5,
+  "price_per_unit": 8,
+  "time_stamp": 1718269754567123
+}
+```
+
+The feed is public market data. It does not reveal which team owns any order.
+
+### Usage notes
+
+- Track `fair_price` per resource to calibrate `limit_price` on your buy/sell requests.
+- Watch trade events to see which direction prices are drifting.
+- Your factory bot's cargo on `/update` is the authoritative view of your own fills and holdings.

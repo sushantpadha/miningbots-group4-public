@@ -354,8 +354,127 @@ Request shape:
   "game_id": 1477870032,
   "player_id": 959957498,
   "player_key": 716811849,
+  "bot_id": 1312536966,
+  "variant": "kMiningBot"
+}
+```
+
+Only factory bots can build. The `variant` field selects the bot type to build. Available variants and their resource costs come from `action_buildbot_resource_cost` in `/map_config`. Build energy costs and build times come from `variant_configs` in `/map_config`.
+
+**Run 3 modification:** Bot build time is removed (instant). Energy costs:
+
+| Variant | Build energy |
+| --- | ---: |
+| `kMiningBot` | 1000 |
+| `kFactoryBot` | 1000 |
+| `kAdvancedMinerBot` | 1000 |
+| `kHaulerBot` | 1000 |
+| `kScoutBot` | 500 |
+| `kDisruptorBot` | 500 |
+
+### Craft
+
+```text
+POST /craft?request=<ActionCraftRequest JSON>
+```
+
+Request shape:
+
+```json
+{
+  "game_id": 1477870032,
+  "player_id": 959957498,
+  "player_key": 716811849,
+  "bot_id": 1312536966,
+  "recipe_id": 0
+}
+```
+
+Only factory bots can craft. `recipe_id` is a zero-based index into `craft_recipes` from `/map_config`. The factory bot's cargo must contain the required input resources. On accept the inputs are consumed; on completion the output resource is added to the factory's cargo. Read craft energy and craft time from the matching recipe entry.
+
+### Explode
+
+```text
+POST /explode?request=<ActionExplodeRequest JSON>
+```
+
+Request shape:
+
+```json
+{
+  "game_id": 1477870032,
+  "player_id": 959957498,
+  "player_key": 716811849,
   "bot_id": 1312536966
 }
 ```
 
-Only factory bots can build. Build creates mining bots. Build cost comes from the `kMiningBot` entry in `action_buildbot_resource_cost` in `/map_config`.
+Only `kDisruptorBot` can explode. Detonates the Disruptor, zeroing the energy of every bot within the configured blast radius (friend and foe). The Disruptor bot is destroyed after the explosion. `action_explode_interval`, `action_explode_minimum_energy`, and `action_explode_energy_per_radius` come from `/map_config`.
+
+### Buy
+
+```text
+POST /buy?request=<ActionTradeRequest JSON>
+```
+
+Request shape:
+
+```json
+{
+  "game_id": 1477870032,
+  "player_id": 959957498,
+  "player_key": 716811849,
+  "bot_id": 1312536966,
+  "resource_id": 1,
+  "quantity": 30,
+  "limit_price": 11
+}
+```
+
+Only factory bots can trade. Buys up to `quantity` units of `resource_id` for at most `limit_price` granite each, filling against the cheapest available asks. Granite for any unfilled remainder is escrowed immediately. Returns `{ "job_id": <order_id> }` where `order_id` is the resting order id, or `0` if fully filled.
+
+Granite (id `0`) cannot be the trade resource. `limit_price` must be positive.
+
+### Sell
+
+```text
+POST /sell?request=<ActionTradeRequest JSON>
+```
+
+Same request shape as `/buy`. Sells up to `quantity` units of `resource_id` from the factory's cargo for at least `limit_price` granite each. Resources for any unfilled remainder are escrowed immediately.
+
+### Cancel Order
+
+```text
+POST /cancel_order?request=<ActionCancelTradeRequest JSON>
+```
+
+Request shape:
+
+```json
+{
+  "game_id": 1477870032,
+  "player_id": 959957498,
+  "player_key": 716811849,
+  "order_id": 4210
+}
+```
+
+Cancels your resting order and refunds its escrow (reserved granite for a buy; reserved resource for a sell) back to the owning factory bot. You can only cancel your own orders.
+
+### Trade Config
+
+```text
+GET /trade_config
+```
+
+Returns all trading balance parameters: NPC start delay and refresh interval, ladder shape (tiers, quantities, spread, price step), price drift and clamp, seed fair prices, and the holding-cap and tax numbers. Always read these from the server; do not hardcode them.
+
+Additional trade-related errors:
+
+| Error | Meaning |
+| --- | --- |
+| `kInvalidTradeResource` | Tried to trade granite (id 0), or quantity is non-positive. |
+| `kTradeLimitPriceNotMet` | `limit_price` must be positive. |
+| `kNotYourOrder` | Cancel requested on another team's order. |
+| `kInvalidOrderId` | Order id does not exist or has already been fully filled or cancelled. |
