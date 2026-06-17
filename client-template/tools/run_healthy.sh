@@ -10,7 +10,8 @@ cd "/media/hp/New Volume4/Programming/LearnCpp/miningbots-group4/client-template
 HOST=trainers.tnkr.be; PORT=35004; BIN=build-dir/mb-client
 LOG=${LOG:-/tmp/mb_run.log}
 RUNSECS=${RUNSECS:-600}
-kill_bot() { pkill -x mb-client 2>/dev/null; sleep 2; }
+# Kill ONLY test bots (solo key 922612440), never the comp bot (key 3992889886).
+kill_bot() { pkill -9 -f 'player-key=922612440' 2>/dev/null; sleep 2; }
 gid() { curl -s "http://$HOST:$PORT/games" | python3 -c "import json,sys;print(json.load(sys.stdin)[0]['game_id'])" 2>/dev/null; }
 
 # FORCE_RESTART=1 → always restart up front (for clean from-tick-0 strategy

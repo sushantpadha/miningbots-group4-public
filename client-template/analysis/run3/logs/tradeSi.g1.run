@@ -1,0 +1,8 @@
+  FORCE_RESTART — restarting game=1908021856 for a clean start
+tools/run_healthy.sh: line 21: 28482 Killed                  timeout "$RUNSECS" "$BIN" --allow-double-specify --disable-tls --player-config=config/player_config.json --server-config=config/server_config.json --player-key=922612440 --player-name=solo > "$LOG" 2>&1
+attempt 1 game=1908021856 ticks@25s=27 ticks@40s=27 rate=0/s
+  STALE game=1908021856 (advancing=0/15s ≈ frozen) — restarting it
+  FORCE_RESTART — restarting game=2548939354 for a clean start
+attempt 2 game=2548939354 ticks@25s=304 ticks@40s=466 rate=10/s
+LIVE game=2548939354 (joined, no restart, 10/s) — letting it run 460s
+RUN COMPLETE game=2548939354

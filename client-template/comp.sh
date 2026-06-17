@@ -29,6 +29,12 @@ if pgrep -x mb-client >/dev/null; then
   pkill -9 -x mb-client; sleep 2
 fi
 
+# PROVEN CONFIG: the no-trade baseline. Issuing ANY market trade freezes the game
+# (2026-06-17 controlled A/B: no-trade won 8/8 clean k20~4170; every trade game
+# froze after 25-49 buys — see docs/strategies.md). Force trading OFF here so a
+# stray shell env var (MB_BUY_SILICON=1 etc.) can't sabotage the match.
+export MB_TRADE=0 MB_BUY_SILICON=0 MB_BUY_INTERMEDIATES=0 MB_MARKET_PUMP=0
+
 # Write a comp-specific server config (keeps the test config on its own port).
 SC=config/server_config_comp.json
 printf '{ "hostname": "%s", "port": %s, "security": false }\n' "$HOST" "$PORT" > "$SC"
