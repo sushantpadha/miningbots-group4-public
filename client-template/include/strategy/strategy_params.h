@@ -70,6 +70,8 @@ struct StrategyParams {
   float scan_alpha{0.5f};   // distance penalty
   float scan_beta{100.0f};  // reserved-center hard block
   float scan_gamma{2.0f};   // scarce-resource direction bonus
+  float scan_delta{3.0f};   // local resource-cluster density bonus (clusters
+                            // predict more undiscovered deposits nearby)
 
   // Far-tile accumulation is off by default (baseline = one energy-burst then
   // haul); flip on for tuning / larger maps.
@@ -90,6 +92,16 @@ struct StrategyParams {
   // assembler's per-rocket sub-assembly crafting energy (the throughput ceiling)
   // and hikes those prices to deny rivals cheap intermediates. Implies trading.
   bool market_pump{false};
+  // parallel_assembly (MB_PARALLEL_ASM): the deepest market exploit. The single
+  // assembler's FINAL Rocket-Part craft (2,000,000us each) is serial and is the
+  // hard ceiling on win time — buying sub-assemblies (market_pump) only speeds
+  // the RAMP, not the 20-rocket total. This spreads the final assembly across N
+  // extra factories: each stations out near granite, buys its OWN rocket inputs
+  // with the granite local miners feed it, crafts Rocket Parts in parallel, and
+  // ships the finished finals back to the assembler (which holds the win). Wins
+  // only if the market has the liquidity to supply N factories — UNVERIFIED on
+  // the real server, so strictly flag-gated; the default fleet is untouched.
+  bool parallel_assembly{false};
 
 
   static StrategyParams Derive(const json::MapConfig &c) {
@@ -160,6 +172,26 @@ struct StrategyParams {
     if (p.buy_silicon) {
       p.target_advanced_miners = 0;
       p.trading = true;
+    }
+    // parallel_assembly: spread the serial final craft across extra factories,
+    // each buying its own inputs. Implies pump+trading; needs >=1 extra factory
+    // and they must station OUT (not co-located) so local miners feed each one
+    // granite to trade with. MB_PARALLEL_FACTORIES sets the count (default 2).
+    if (const char *e = std::getenv("MB_PARALLEL_ASM"))
+      p.parallel_assembly = std::atoi(e) != 0;
+    if (p.parallel_assembly) {
+      p.market_pump = true;
+      p.trading = true;
+      // Co-locate the factories: plain miners then balance-feed their whole load
+      // (granite included) to whichever factory holds the LEAST cargo, so a
+      // refinery that has spent its granite buying inputs gets re-funded — the
+      // distributed model's funding mechanism. Finals ship 1 tile to the
+      // assembler.
+      p.colocate_factories = true;
+      if (p.target_extra_factories < 1)
+        p.target_extra_factories = 2;
+      if (const char *e = std::getenv("MB_PARALLEL_FACTORIES"))
+        p.target_extra_factories = std::atoi(e);
     }
     p.relocate_min_gain = std::max(4, diag / 12);
     return p;
