@@ -24,6 +24,7 @@
 #include "base_client/bot.h"
 #include "base_types.h"
 #include "json/trade_config.h"
+#include "base_client/trade_breaker.h"
 #include "bot_intent.h"
 #include "json/job_status.h"
 #include "json/variant.h"
@@ -595,11 +596,23 @@ private:
   // up the chain just-in-time, kills the rare-raw stall, and spends granite so we
   // stay under the holding cap. Returns a buy IntentTrade, or nullopt.
   std::optional<Intent> MaybeTrade(const World &world) const {
+    return MaybeTradeCargo(world, world.factory_cargo);
+  }
+
+  // Buy chain inputs paying with the granite in `cargo` (the assembler's
+  // factory_cargo, or — in parallel_assembly — a refinery's own cargo). All the
+  // "have"/"granite" checks read `cargo`, so each factory buys its OWN kit.
+  std::optional<Intent>
+  MaybeTradeCargo(const World &world,
+                  const std::vector<json::ResourceChunk> &cargo) const {
     if (!params_.trading || trade_config_.market_initial_prices.empty())
       return std::nullopt;
+    if (TradeBreaker::Dead())
+      return std::nullopt; // market proved dead — stop trading, just mine/craft
+
     if (!world.IsRun2())
       return std::nullopt; // raws only matter once the chain is live
-    int granite = world.FactoryHolding(0);
+    int granite = HeldIn(cargo, 0);
     if (granite < 12)
       return std::nullopt; // no money to trade
     // MB_MARKET_PUMP exploit: buy the Rocket's DIRECT inputs (Circuit + Reactor
@@ -619,7 +632,7 @@ private:
           int need = plan_.NetDemand(rid);
           if (need <= 0)
             continue;
-          int have = world.FactoryHolding(rid);
+          int have = HeldIn(cargo, rid);
           if (have >= std::min(need, in.amount * 2))
             continue; // keep ~2 assemblies' worth buffered, no more
           int limit = std::min(trade_config_.market_price_max,
@@ -649,7 +662,7 @@ private:
       int need = plan_.NetDemand(rid);
       if (need <= 0)
         continue; // chain doesn't need more of this
-      int have = world.FactoryHolding(rid);
+      int have = HeldIn(cargo, rid);
       int buffer = std::min(need, 5); // only buy when critically low
       if (have >= buffer)
         continue;
@@ -1176,6 +1189,27 @@ private:
         if (!world.IsKnown(json::Position{(Kilometer)x, (Kilometer)y}))
           ++n;
       }
+    return n;
+  }
+
+  // Known resource-bearing tiles within Chebyshev `reach` of a candidate scan
+  // center — a proxy for local deposit density. Resources cluster, so unexplored
+  // ground NEXT TO a dense cluster is the likeliest place to find MORE. Biasing
+  // scans by this (combined with the unknown-tile term) targets cluster frontiers
+  // instead of the average position of scattered tiles (which can be empty space
+  // between separate clusters — the ScarceFrontier centroid flaw).
+  int ResourceDensity(json::Position center, const World &world, int reach) const {
+    int n = 0;
+    for (const auto &[pos, chunks] : world.resource_tiles) {
+      if (std::max(std::abs((int)pos.x - center.x),
+                   std::abs((int)pos.y - center.y)) > reach)
+        continue;
+      for (const auto &c : chunks)
+        if (c.amount > 0) {
+          ++n;
+          break;
+        }
+    }
     return n;
   }
 
