@@ -24,11 +24,9 @@
     for (const auto &[pos, chunks] : world.resource_tiles) {
       if (MineReservedByOther(pos, id))
         continue;
-      auto pick = PickResourceOnTile(pos, world, pred);
+      auto pick = PickResourceOnTile(pos, world, pred, ignore_demand);
       if (!pick)
         continue;
-      if (!ignore_demand && plan_.NetDemand(pick->first) <= 0)
-        continue; // supply chain already covered — go deliver instead
       for (int k = 0; k < 4; ++k) {
         json::Position a{(Kilometer)(pos.x + dx[k]), (Kilometer)(pos.y + dy[k])};
         if (!world.InBounds(a.x, a.y) || !nav.reached(a))

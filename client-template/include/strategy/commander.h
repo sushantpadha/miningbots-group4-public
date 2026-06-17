@@ -90,7 +90,7 @@ public:
       --relocate_cd_;
 
     Nav factory_nav =
-        world.factory_id != 0 ? Bfs(world.factory_pos, world) : Nav{};
+        world.factory_id != 0 ? BfsTwoPass(world.factory_pos, world) : Nav{};
     plan_ = BuildProductionPlan(world, targets_);
     MaybeScaleHaulers(world);
     RampScaleMiners(world);
@@ -261,7 +261,7 @@ private:
 
   Intent PickMinerGoal(BotId id, const BotState &state, World &world,
                        Phase phase, const Nav &factory_nav) {
-    Nav nav = Bfs(state.position, world); // one BFS per bot per tick (E3)
+    Nav nav = BfsTwoPass(state.position, world); // one BFS per bot per tick (E3)
     int carried = TotalCargo(state);
     int trip = world.config().action_transfer_amount_per_interval;
     json::Variant v = state.variant;
@@ -673,7 +673,7 @@ private:
   // transfer into its 2,000 kg hold.
   Intent PickHaulerGoal(BotId id, const BotState &state, World &world,
                         Phase phase) {
-    Nav nav = Bfs(state.position, world);
+    Nav nav = BfsTwoPass(state.position, world);
     int carried = TotalCargo(state);
     int cap = world.CargoCapacity(state.variant);
     bool laden = carried * 100 >= cap * params_.hauler_deliver_fraction;
@@ -702,7 +702,7 @@ private:
   // Scout: stand within its buff radius of the densest friendly miner cluster
   // (doubling their mine speed) and scan with its long range while there.
   Intent PickScoutGoal(BotId id, const BotState &state, World &world) {
-    Nav nav = Bfs(state.position, world);
+    Nav nav = BfsTwoPass(state.position, world);
     auto cluster = MinerClusterCentroid(world);
     int buff = world.BuffRadiusOf(state.variant);
     if (cluster && buff > 0) {
@@ -1045,13 +1045,25 @@ private:
 
       if (s == json::JobStatus::kCancelledPathBlocked &&
           job.action == json::kMove && !(state.position == job.target_position)) {
-        auto line = BresenhamLine(state.position, job.target_position);
-        if (!line.empty()) {
-          json::Position wall = line.front();
-          if (world.InBounds(wall.x, wall.y) && !world.IsBlocked(wall)) {
-            world.MarkBlocked(wall);
-            SPDLOG_INFO("commander: bot {} path-blocked → wall ({},{})", id,
-                        wall.x, wall.y);
+        // Use the segment start (accurate) not state.position (stale after
+        // mid-move): the bot may have moved several tiles before being blocked,
+        // so Bresenham from the old cached position marks the wrong tile.
+        // Segments are Bresenham-clear through KNOWN tiles at plan build time,
+        // so the first UNKNOWN tile on the line is what turned out to be a wall.
+        const MovementPlan *route = RouteOf(intent);
+        if (route && !route->complete()) {
+          json::Position seg_start = route->current_segment_start();
+          for (const auto &p : BresenhamLine(seg_start, job.target_position)) {
+            if (!world.InBounds(p.x, p.y))
+              break;
+            if (world.IsBlocked(p))
+              break; // already in world model from land update this tick
+            if (!world.IsKnown(p)) {
+              world.MarkBlocked(p);
+              SPDLOG_INFO("commander: bot {} path-blocked → wall ({},{})", id,
+                          p.x, p.y);
+              break;
+            }
           }
         }
       }
@@ -1078,6 +1090,25 @@ private:
   // ======================================================================
   //  Small helpers
   // ======================================================================
+
+  // Returns a pointer to the MovementPlan inside any moving intent, or nullptr.
+  static const MovementPlan *RouteOf(const Intent &intent) {
+    return std::visit(
+        [](const auto &s) -> const MovementPlan * {
+          using T = std::decay_t<decltype(s)>;
+          if constexpr (std::is_same_v<T, IntentMovingToMine>)
+            return &s.route;
+          else if constexpr (std::is_same_v<T, IntentScouting>)
+            return &s.route;
+          else if constexpr (std::is_same_v<T, IntentDelivering>)
+            return &s.route;
+          else if constexpr (std::is_same_v<T, IntentRelocating>)
+            return &s.route;
+          else
+            return nullptr;
+        },
+        intent);
+  }
 
   static std::optional<json::Position> MineTargetOf(const Intent &intent) {
     return std::visit(
@@ -1112,16 +1143,18 @@ private:
   }
 
   // Resource matching `pred` on a tile that we still need (net demand > 0).
+  // Pass ignore_demand=true to allow picking zero-demand resources (stockpile).
   std::optional<std::pair<ResourceId, int>>
   PickResourceOnTile(json::Position pos, const World &world,
-                     const std::function<bool(ResourceId)> &pred) const {
+                     const std::function<bool(ResourceId)> &pred,
+                     bool ignore_demand = false) const {
     auto it = world.resource_tiles.find(pos);
     if (it == world.resource_tiles.end())
       return std::nullopt;
     for (const auto &c : it->second) {
       if (c.amount <= 0 || !world.tracked_resources.count(c.id))
         continue;
-      if (plan_.NetDemand(c.id) <= 0)
+      if (!ignore_demand && plan_.NetDemand(c.id) <= 0)
         continue;
       if (!pred(c.id))
         continue;

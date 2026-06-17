@@ -93,6 +93,10 @@ inline Step IssueMove(Actor &actor, BotState &state, World &world,
     return Step::Done;
   }
   state.job_id = ParseJobId(resp);
+  // Dead-reckoning: subtract expected move cost immediately so subsequent
+  // decisions this tick don't overestimate available energy (state.energy only
+  // updates on the next BotUpdate from the server).
+  state.energy = (Energy_t)std::max(0, (int)state.energy - (int)world.NextStepMoveEnergy(to));
   SPDLOG_INFO("bot move ({}) → ({},{})", tag, to.x, to.y);
   return Step::Issued;
 }
@@ -175,7 +179,7 @@ inline Step ExecuteMovingToMine(IntentMovingToMine &s, BotState &state,
     // Stay committed to this target: re-route around the new obstacle instead
     // of abandoning the goal and ping-ponging onto a different tile next tick.
     MovementPlan reroute =
-        BuildMovementPlan(Bfs(state.position, world), s.approach, world);
+        BuildMovementPlan(BfsTwoPass(state.position, world), s.approach, world);
     if (!reroute.empty()) {
       s.route = std::move(reroute);
       return Step::Waiting; // retry the fresh route next tick
