@@ -136,7 +136,10 @@ public:
         intent = IntentIdle{};
       // moving, posting an action, or recharging on a live plan all count as
       // progress — only a truly do-nothing bot lets the clock run out.
-      if (moved || step == Step::Issued || step == Step::Waiting)
+      // IntentIdle → Step::Waiting must NOT stamp: a bot with no plan is exactly
+      // the stall case we want to detect. Only recharging WITH a live plan counts.
+      bool has_plan = !std::holds_alternative<IntentIdle>(intent);
+      if (moved || step == Step::Issued || (step == Step::Waiting && has_plan))
         progress_seq_[id] = world.update_seq();
 
       if (std::holds_alternative<IntentIdle>(intent)) {
@@ -579,9 +582,10 @@ private:
     constexpr uint64_t kRampStarveWindow = 200; // continuous ticks past the grace
     if (seq - ramp_starve_seq_ >= kRampStarveWindow && ramp_help_miners_ < 1) {
       ++ramp_help_miners_;
+      ++targets_.basic_miners;
       ramp_starve_seq_ = seq;
-      SPDLOG_INFO("commander: ramp raw-starved ≥{} ticks → +1 ramp-help miner",
-                  kRampStarveWindow);
+      SPDLOG_INFO("commander: ramp raw-starved ≥{} ticks → +1 ramp-help miner (basic_miners={})",
+                  kRampStarveWindow, targets_.basic_miners);
     }
   }
 
