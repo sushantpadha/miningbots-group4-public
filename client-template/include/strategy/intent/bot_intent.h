@@ -430,6 +430,28 @@ inline Step ExecuteCrafting(IntentCrafting &s, BotState &state, Actor &actor,
   return Step::Issued;
 }
 
+// Run 3 trade: fire the /buy or /sell once; fills land asynchronously on the
+// cargo websocket, so we report Done immediately (one order per intent).
+template <class Actor>
+inline Step ExecuteTrade(IntentTrade &s, BotState &state, Actor &actor,
+                         World & /*world*/) {
+  if (s.issued)
+    return Step::Done;
+  std::string resp = s.is_buy
+                         ? actor.Buy(s.resource_id, s.quantity, s.limit_price)
+                         : actor.Sell(s.resource_id, s.quantity, s.limit_price);
+  s.issued = true;
+  if (IsErrorResponse(resp)) {
+    SPDLOG_WARN("{}({}x r={} @{}) rejected: {}", s.is_buy ? "Buy" : "Sell",
+                s.quantity, s.resource_id, s.limit_price, resp);
+    FlagIfBusy(state, resp);
+    return Step::Done;
+  }
+  SPDLOG_INFO("bot {} {}x r={} @{} (order resp ok)", s.is_buy ? "BUY" : "SELL",
+              s.quantity, s.resource_id, s.limit_price);
+  return Step::Done;
+}
+
 template <class Actor>
 inline Step ExecuteRelocating(IntentRelocating &s, BotState &state,
                               Actor &actor, World &world) {
@@ -468,6 +490,8 @@ inline Step ExecuteIntent(Intent &intent, BotState &state, Actor &actor,
           return detail::ExecuteCrafting(s, state, actor, world);
         else if constexpr (std::is_same_v<T, IntentRelocating>)
           return detail::ExecuteRelocating(s, state, actor, world);
+        else if constexpr (std::is_same_v<T, IntentTrade>)
+          return detail::ExecuteTrade(s, state, actor, world);
         return Step::Waiting;
       },
       intent);

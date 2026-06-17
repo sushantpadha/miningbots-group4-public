@@ -26,6 +26,10 @@ namespace miningbots::client {
         std::string BuildBot(miningbots::json::Variant variant=miningbots::json::Variant::kMiningBot);
         std::string Craft(int recipe_id);
         std::string Explode();
+        // Run 3 market economy (factory bots only).
+        std::string Buy(ResourceId resource_id,int quantity,int limit_price);
+        std::string Sell(ResourceId resource_id,int quantity,int limit_price);
+        std::string CancelOrder(Id order_id);
     };
 }
 #endif

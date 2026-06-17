@@ -75,9 +75,19 @@ struct IntentRelocating {
   MovementPlan route;
 };
 
+// Run 3 market trade (factory bots only). is_buy=false → sell. limit_price is
+// granite/unit (max to pay for buy, min to accept for sell).
+struct IntentTrade {
+  ResourceId resource_id{0};
+  int quantity{0};
+  int limit_price{0};
+  bool is_buy{true};
+  bool issued{false};
+};
+
 using Intent =
     std::variant<IntentIdle, IntentScouting, IntentMovingToMine, IntentMining,
                  IntentDelivering, IntentBuildingBot, IntentCrafting,
-                 IntentRelocating>;
+                 IntentRelocating, IntentTrade>;
 
 } // namespace miningbots::client

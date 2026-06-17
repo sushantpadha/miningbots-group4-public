@@ -20,6 +20,7 @@
 #include "json/join_game_request.h"
 #include "json/join_game_response.h"
 #include "json/map_config.h"
+#include "json/trade_config.h"
 #include "json/game_info.h"
 
 #include "json/player_request.h"
@@ -412,6 +413,20 @@ int main(int argc, char ** argv) {
   miningbots::json::MapConfig map_config=ReadJson<miningbots::json::MapConfig>(response_text);
   //SPDLOG_INFO("          map config for game {}: {}", game_id, response_text);
 
+  // Run 3: load market rules. Tolerate a Run-2 server (no /trade_config) by
+  // falling back to defaults (trading simply won't be used).
+  miningbots::json::TradeConfig trade_config{};
+  {
+    std::string tc_text = server_api.send_trade_config_request();
+    if (!tc_text.empty() && tc_text.find("market_") != std::string::npos) {
+      auto parsed = glz::read_json<miningbots::json::TradeConfig>(tc_text);
+      if (parsed) trade_config = parsed.value();
+      SPDLOG_INFO("          trade_config loaded: {}", tc_text);
+    } else {
+      SPDLOG_INFO("          no /trade_config (Run 2 server) — trading disabled");
+    }
+  }
+
   std::string player_config_path=config_path + "player_config.json";
   SPDLOG_INFO(args.pconf);
   if(args.pconf!="!")player_config_path=args.pconf;
@@ -423,7 +438,7 @@ int main(int argc, char ** argv) {
   std::string player_name=player_config.player_name;
   miningbots::client::Player player_obj(&server_api,game_id,player_key,player_name);
   player=&player_obj;
-  miningbots::client::Strategy strategy_obj(&server_api, map_config);
+  miningbots::client::Strategy strategy_obj(&server_api, map_config, trade_config);
   strategy_ptr = &strategy_obj;
   auto player_id_1=player->player_id_;
   SPDLOG_INFO("          Received player_id: {} for {}", player_id_1,

@@ -37,11 +37,26 @@
     // Unobtanium reach — the binding constraints). No factory builds: the 400-Vib
     // price collapsed the run. Extra factory steps are appended only if
     // target_extra_factories > 0 (currently 0).
-    std::vector<Step> steps = {
-        {json::Variant::kAdvancedMinerBot, 1, false},
-        {json::Variant::kMiningBot, targets_.basic_miners, false},
-        {json::Variant::kAdvancedMinerBot, targets_.advanced_miners, false},
-    };
+    std::vector<Step> steps;
+    // buy_silicon: skip the advanced miner entirely — we buy Silicon from the
+    // market instead, so build only the cheap plain-mining fleet.
+    if (params_.buy_silicon) {
+      steps = {{json::Variant::kMiningBot, targets_.basic_miners, false}};
+    } else {
+      // Ramp-help: a starved ramp (the lone miner can't haul the adv miner's
+      // inputs fast enough, so the factory idles and the adv miner is funded very
+      // late) gets ONE cheap basic miner FIRST to speed the haul. Authorised only
+      // when RampScaleMiners has tripped (ramp_help_miners_ > 0) — never on compact
+      // spawns, so the steady-state single-miner optimum is preserved.
+      if (ramp_help_miners_ > 0 && start_basic_miners_ >= 0 &&
+          world.CountVariant(json::Variant::kAdvancedMinerBot) < 1)
+        steps.push_back({json::Variant::kMiningBot,
+                         start_basic_miners_ + ramp_help_miners_, false});
+      steps.push_back({json::Variant::kAdvancedMinerBot, 1, false});
+      steps.push_back({json::Variant::kMiningBot, targets_.basic_miners, false});
+      steps.push_back(
+          {json::Variant::kAdvancedMinerBot, targets_.advanced_miners, false});
+    }
     if (params_.target_extra_factories > 0)
       steps.push_back(
           {json::Variant::kFactoryBot, 1 + params_.target_extra_factories, false});

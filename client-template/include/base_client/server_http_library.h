@@ -22,6 +22,11 @@ namespace miningbots::client {
         std::string send_explode_request(std::string json_str);
         std::string send_transfer_request(std::string json_str);
         std::string send_restart_game_request(std::string game_id);
+        // Run 3 market economy
+        std::string send_trade_config_request();
+        std::string send_buy_request(std::string json_str);
+        std::string send_sell_request(std::string json_str);
+        std::string send_cancel_order_request(std::string json_str);
     };
 }
 #endif

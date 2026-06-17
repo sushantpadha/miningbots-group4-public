@@ -23,6 +23,7 @@
 
 #include "base_client/bot.h"
 #include "base_types.h"
+#include "json/trade_config.h"
 #include "bot_intent.h"
 #include "json/job_status.h"
 #include "json/variant.h"
@@ -57,8 +58,10 @@ class Commander {
 public:
   enum class Phase { Bootstrap, Expand, Converge };
 
-  explicit Commander(const json::MapConfig &config)
-      : config_(config), params_(StrategyParams::Derive(config)) {
+  explicit Commander(const json::MapConfig &config,
+                     const json::TradeConfig &trade_config = {})
+      : config_(config), trade_config_(trade_config),
+        params_(StrategyParams::Derive(config)) {
     targets_.advanced_miners = params_.target_advanced_miners;
     targets_.basic_miners = params_.target_basic_miners;
     targets_.haulers = params_.target_haulers;
@@ -90,6 +93,7 @@ public:
         world.factory_id != 0 ? Bfs(world.factory_pos, world) : Nav{};
     plan_ = BuildProductionPlan(world, targets_);
     MaybeScaleHaulers(world);
+    RampScaleMiners(world);
     // Monotonic: the phase only ever advances (Bootstrap → Expand → Converge),
     // never regresses — this is what kills the Bootstrap↔Converge oscillation
     // that came from net-demand briefly dipping to 0 as cargo moved in flight.
@@ -103,8 +107,18 @@ public:
     }
 
     for (auto &[id, state] : world.our_bots) {
-      if (state.job_id != 0)
+      // Stall watchdog (progress tracking). A bot is making progress if it moved
+      // this update, holds a live server job, or its executor is actively engaged
+      // (recharging/issuing). We stamp the last-progress seq here; a bot that goes
+      // many updates with NO progress is wedged and gets force-unstuck below. This
+      // can never perturb a healthy bot — it only fires when PickGoal also finds
+      // nothing for the bot to do.
+      bool moved = !last_pos_.count(id) || !(last_pos_.at(id) == state.position);
+      last_pos_[id] = state.position;
+      if (state.job_id != 0) {
+        progress_seq_[id] = world.update_seq();
         continue; // bot busy (server truth)
+      }
       // Back off a bot the server just told us is busy (kBotAlreadyHasJob): our
       // cached job_id lagged. Re-issuing every update spammed the same Move/Mine
       // (e.g. 56× Move(10,43)) and burned the bot's turn. Wait a few updates for
@@ -120,13 +134,29 @@ public:
       Step step = ExecuteIntent(intent, state, *actor, world);
       if (step == Step::Done)
         intent = IntentIdle{};
+      // moving, posting an action, or recharging on a live plan all count as
+      // progress — only a truly do-nothing bot lets the clock run out.
+      if (moved || step == Step::Issued || step == Step::Waiting)
+        progress_seq_[id] = world.update_seq();
 
       if (std::holds_alternative<IntentIdle>(intent)) {
         intent = PickGoal(id, state, world, phase, factory_nav);
+        // Escape hatch: the full goal ladder found NOTHING and this bot has been
+        // frozen in place (no move, no job, not recharging) for a whole window —
+        // it is wedged (walled into a pocket, boxed by freshly-found walls, or
+        // out of reachable work). Force a move so a mining bot can never sit
+        // frozen and stop working. The factory is exempt (it idles to recharge
+        // for crafting, which is correct).
+        if (std::holds_alternative<IntentIdle>(intent) &&
+            state.variant != json::Variant::kFactoryBot &&
+            world.update_seq() - progress_seq_[id] >= kStallWindow)
+          intent = ForceUnstick(id, state, world);
         if (!std::holds_alternative<IntentIdle>(intent)) {
           Step st2 = ExecuteIntent(intent, state, *actor, world);
           if (st2 == Step::Done)
             intent = IntentIdle{};
+          else
+            progress_seq_[id] = world.update_seq(); // a fresh plan is engaged
         }
       }
       if (state.server_busy) {
@@ -270,7 +300,8 @@ private:
     // we can reach anyway (ignore the supply-chain cap) so miners never idle
     // while the factories are busy crafting — the factories always have feed.
     auto stockpile = [&]() -> Intent {
-      return TryMine(id, state, world, nav, pred_any, /*ignore_demand=*/true);
+      return TryMine(id, state, world, nav, pred_any, /*ignore_demand=*/true,
+                     /*balance=*/true);
     };
     // Endgame surplus-builder: when we want an opportunistic 2nd factory but
     // can't yet afford it, spare miners stockpile its dominant cost raw
@@ -388,6 +419,15 @@ private:
       b.variant = *v;
       return b;
     }
+    // Run 3: top up scarce chain raws from the market with granite (money) before
+    // they hit zero — pre-empts the raw-starvation stalls, and spends granite so
+    // we stay under the holding cap. See MaybeTrade.
+    if (auto t = MaybeTrade(world)) {
+      const auto &tr = std::get<IntentTrade>(*t);
+      SPDLOG_INFO("commander: factory → {} {}x r={} @{}", tr.is_buy ? "BUY" : "SELL",
+                  tr.quantity, tr.resource_id, tr.limit_price);
+      return *t;
+    }
     // 2. Craft. While the (small) advanced-miner fleet is still owed, craft
     //    toward THAT build's bill of materials so we actually bank the 10 Steel +
     //    10 Composite to build it — Silicon (and thus the whole rocket chain)
@@ -490,6 +530,142 @@ private:
       SPDLOG_INFO("commander: rocket chain raw-blocked ≥{} ticks → basic_miners={}",
                   kStarveWindow, targets_.basic_miners);
     }
+  }
+
+  // Ramp-phase sibling of MaybeScaleHaulers. BEFORE the first advanced miner
+  // exists, the lone basic miner can fail to haul the adv miner's build inputs
+  // (the Steel raws + Vibranium for Composite) fast enough on a spread-out spawn —
+  // the factory then sits idle most of the ramp and the adv miner is funded
+  // extremely late (observed self-play: built tick ~2431 vs ~1093 on a compact
+  // spawn → 6 rockets vs 20). When the factory is raw-blocked toward the pending
+  // build for a sustained window, authorise ONE extra basic miner to be built
+  // BEFORE the adv miner (cheap, ~50 Vibranium) to speed the haul. Compact spawns
+  // fund the build quickly and never trip this, so steady state stays at the
+  // optimal single basic miner (no regression). Monotonic, capped at +1.
+  void RampScaleMiners(const World &world) {
+    if (!world.IsRun2() || world.factory_id == 0)
+      return;
+    if (start_basic_miners_ < 0)
+      start_basic_miners_ = world.CountVariant(json::Variant::kMiningBot);
+    if (world.CountVariant(json::Variant::kAdvancedMinerBot) >= 1) {
+      ramp_starve_seq_ = 0;
+      return; // ramp over — the advanced miner is up
+    }
+    auto pend = PendingBuildTarget(world);
+    if (!pend || FactoryAffords(world, *pend)) {
+      ramp_starve_seq_ = 0;
+      return; // nothing pending, or affordable now (WantBuild builds it)
+    }
+    bool bank = false;
+    auto recipe = CraftTowardBuild(world, bank);
+    bool raw_blocked = !recipe && !bank; // can't craft toward build, not energy
+    uint64_t seq = world.update_seq();
+    // GRACE: a HEALTHY ramp is naturally raw-blocked early (the factory waits for
+    // the lone miner to haul the first inputs) and builds the adv miner by ~1000
+    // ticks. Only an ABNORMALLY slow ramp — still no adv miner well past that —
+    // needs a helper. Without this the 250-tick block trips at ~tick 250 on EVERY
+    // game and spuriously adds a 2nd basic miner that then slows the crunch
+    // (observed solo: tripped@251, k20 4804 vs ~4058 floor). So don't even start
+    // the clock until the grace deadline.
+    constexpr uint64_t kRampGrace = 1300;
+    if (!raw_blocked || seq < kRampGrace) {
+      ramp_starve_seq_ = 0;
+      return;
+    }
+    if (ramp_starve_seq_ == 0) {
+      ramp_starve_seq_ = seq;
+      return;
+    }
+    constexpr uint64_t kRampStarveWindow = 200; // continuous ticks past the grace
+    if (seq - ramp_starve_seq_ >= kRampStarveWindow && ramp_help_miners_ < 1) {
+      ++ramp_help_miners_;
+      ramp_starve_seq_ = seq;
+      SPDLOG_INFO("commander: ramp raw-starved ≥{} ticks → +1 ramp-help miner",
+                  kRampStarveWindow);
+    }
+  }
+
+  // Run 3 market: buy a scarce chain raw with granite instead of waiting for a
+  // miner to haul it. Granite (id 0) is money and we mine it in bulk; the binding
+  // raws (Unobtanium, and Silicon if buy_silicon) are cheap (≤12 g). Buying tops
+  // up the chain just-in-time, kills the rare-raw stall, and spends granite so we
+  // stay under the holding cap. Returns a buy IntentTrade, or nullopt.
+  std::optional<Intent> MaybeTrade(const World &world) const {
+    if (!params_.trading || trade_config_.market_initial_prices.empty())
+      return std::nullopt;
+    if (!world.IsRun2())
+      return std::nullopt; // raws only matter once the chain is live
+    int granite = world.FactoryHolding(0);
+    if (granite < 12)
+      return std::nullopt; // no money to trade
+    // MB_MARKET_PUMP exploit: buy the Rocket's DIRECT inputs (Circuit + Reactor
+    // Core) outright instead of crafting them. The assembler's per-rocket
+    // sub-assembly crafting is the documented throughput ceiling; buying those
+    // sub-assemblies frees its energy for final assembly only → smaller times.
+    // Aggressive limit (seed*3) jumps the NPC ask ladder fast and hikes the price,
+    // denying rivals cheap intermediates. Priced before the raw loop so it wins.
+    if (params_.market_pump && RemainingFinals(world) > 0) {
+      int frid = RecipeIdFor(FinalGoodId());
+      if (frid >= 0) {
+        for (const auto &in : config_.craft_recipes[frid].inputs) {
+          ResourceId rid = in.id;
+          int seed = trade_config_.SeedPrice(rid);
+          if (seed <= 0)
+            continue; // not market-listed (e.g. a raw the miners already supply)
+          int need = plan_.NetDemand(rid);
+          if (need <= 0)
+            continue;
+          int have = world.FactoryHolding(rid);
+          if (have >= std::min(need, in.amount * 2))
+            continue; // keep ~2 assemblies' worth buffered, no more
+          int limit = std::min(trade_config_.market_price_max,
+                               std::max(2, seed * 3 + trade_config_.market_spread));
+          int affordable = granite / std::max(1, limit);
+          int qty = std::min({need, 10, affordable});
+          if (qty <= 0)
+            continue;
+          IntentTrade t;
+          t.resource_id = rid;
+          t.quantity = qty;
+          t.limit_price = limit;
+          t.is_buy = true;
+          return t;
+        }
+      }
+    }
+    // Buyable raws, most-binding first. Silicon only if we've opted to buy it
+    // (else the advanced miner supplies it).
+    static const ResourceId kBuyOrder[] = {3, 5, 1, 2, 4}; // Unob,Si,Vib,Adam,Cu
+    for (ResourceId rid : kBuyOrder) {
+      if (rid == 5 && !params_.buy_silicon)
+        continue;
+      int seed = trade_config_.SeedPrice(rid);
+      if (seed <= 0)
+        continue;
+      int need = plan_.NetDemand(rid);
+      if (need <= 0)
+        continue; // chain doesn't need more of this
+      int have = world.FactoryHolding(rid);
+      int buffer = std::min(need, 5); // only buy when critically low
+      if (have >= buffer)
+        continue;
+      // Limit a bit above fair so we cross the NPC ask ladder (asks sit ~spread
+      // above fair) without overpaying / over-escrowing. seed*2 + spread is plenty
+      // for cheap raws and keeps per-unit escrow low (more units affordable).
+      int limit = std::min(trade_config_.market_price_max,
+                           std::max(2, seed * 2 + trade_config_.market_spread));
+      int affordable = granite / std::max(1, limit);
+      int qty = std::min({need, 20, affordable});
+      if (qty <= 0)
+        continue;
+      IntentTrade t;
+      t.resource_id = rid;
+      t.quantity = qty;
+      t.limit_price = limit;
+      t.is_buy = true;
+      return t;
+    }
+    return std::nullopt;
   }
 
   // Hauler: a mobile depot. Bulk-deliver to the factory when laden (or in
@@ -665,6 +841,128 @@ private:
       }
     }
     return best;
+  }
+
+  // Anti-stall escape hatch (called only by the Tick watchdog, for a bot that has
+  // made zero progress for kStallWindow updates AND has no goal). ALWAYS yields a
+  // movement intent when any move at all is possible, so a bot can never sit
+  // frozen: (1) walk toward the factory; (2) if no walking route exists, DIG out
+  // toward the factory through the nearest wall; (3) else move to the farthest
+  // reachable tile to change vantage and reveal new routes. Cheap one-off BFS —
+  // rare path, so the extra BFS cost is negligible.
+  Intent ForceUnstick(BotId id, const BotState &state, World &world) {
+    Nav nav = Bfs(state.position, world);
+    auto as_move = [](MovementPlan route) -> Intent {
+      IntentRelocating r;
+      r.dest = route.destination();
+      r.route = std::move(route);
+      return r;
+    };
+    if (world.factory_id != 0) {
+      MovementPlan route = BuildMovementPlan(nav, world.factory_pos, world);
+      if (route.empty())
+        if (auto t = NearestReachableTo(nav, world, world.factory_pos))
+          route = BuildMovementPlan(nav, *t, world);
+      if (!route.empty()) {
+        SPDLOG_INFO("commander: bot {} STALLED → escape toward factory", id);
+        return as_move(std::move(route));
+      }
+      if (auto d = DigEscape(id, state, world, nav, world.factory_pos)) {
+        SPDLOG_INFO("commander: bot {} STALLED → dig-escape", id);
+        return *d;
+      }
+    }
+    // No factory or no dig route home: head for the farthest reachable tile to
+    // break the positional deadlock and reveal new map.
+    std::optional<json::Position> far;
+    int best = 0;
+    for (const auto &[pos, steps] : nav.dist) {
+      if (world.IsBlocked(pos) || pos == state.position)
+        continue;
+      if (steps > best) {
+        best = steps;
+        far = pos;
+      }
+    }
+    if (far) {
+      MovementPlan route = BuildMovementPlan(nav, *far, world);
+      if (!route.empty()) {
+        SPDLOG_INFO("commander: bot {} STALLED → escape to frontier ({},{})", id,
+                    far->x, far->y);
+        return as_move(std::move(route));
+      }
+    }
+    return IntentIdle{};
+  }
+
+  // Goal-directed dig (escape variant of TryDig): dig the nearest wall on a
+  // dig-path from the bot toward `goal`, to break out of an enclosure that has no
+  // walking route. Not demand/resource gated — purely to free a wedged bot.
+  std::optional<Intent> DigEscape(BotId id, const BotState &state, World &world,
+                                  const Nav &nav, json::Position goal) {
+    static const int dx[] = {1, -1, 0, 0};
+    static const int dy[] = {0, 0, 1, -1};
+    Nav dignav = Bfs(state.position, world, /*allow_dig=*/true);
+    json::Position dig_goal = goal;
+    if (!dignav.reached(goal)) {
+      std::optional<json::Position> best;
+      double bd = std::numeric_limits<double>::infinity();
+      for (const auto &[pos, steps] : dignav.dist) {
+        double d = std::hypot((double)pos.x - goal.x, (double)pos.y - goal.y);
+        if (d < bd) {
+          bd = d;
+          best = pos;
+        }
+      }
+      if (!best)
+        return std::nullopt;
+      dig_goal = *best;
+    }
+    std::vector<json::Position> path = ReconstructPath(dignav, dig_goal);
+    std::optional<json::Position> wall, approach;
+    for (const auto &tile : path) {
+      if (!world.IsBlocked(tile) || !world.IsDiggable(tile))
+        continue;
+      for (int k = 0; k < 4; ++k) {
+        json::Position n{(Kilometer)(tile.x + dx[k]), (Kilometer)(tile.y + dy[k])};
+        if (!world.InBounds(n.x, n.y) || world.IsBlocked(n))
+          continue;
+        if (!(n == state.position || nav.reached(n)))
+          continue;
+        wall = tile;
+        approach = n;
+        break;
+      }
+      if (wall)
+        break;
+    }
+    if (!wall)
+      return std::nullopt;
+    auto bit = world.blockers.find(*wall);
+    if (bit == world.blockers.end())
+      return std::nullopt;
+    json::ResourceChunk blk = bit->second;
+    if (!ReserveMine(*wall, id))
+      return std::nullopt;
+    int mine_dist = world.config().action_mine_max_distance;
+    if (detail::WithinDist(state.position, *wall, mine_dist)) {
+      IntentMining m;
+      m.tile = *wall;
+      m.resource_id = blk.id;
+      m.dig = true;
+      return Intent{m};
+    }
+    MovementPlan route = BuildMovementPlan(nav, *approach, world);
+    if (route.empty()) {
+      mine_reservations_.erase(*wall);
+      return std::nullopt;
+    }
+    IntentMovingToMine m;
+    m.tile = *wall;
+    m.approach = *approach;
+    m.resource_id = blk.id;
+    m.route = std::move(route);
+    return Intent{m};
   }
 
   // ======================================================================
@@ -862,6 +1160,7 @@ private:
   // ======================================================================
 
   json::MapConfig config_;
+  json::TradeConfig trade_config_;
   StrategyParams params_;
   BuildTargets targets_;
   ProductionPlan plan_;
@@ -871,10 +1170,20 @@ private:
   std::unordered_map<json::Position, BotId> scan_reservations_;
   std::unordered_map<BotId, JobId> bot_active_job_;
   std::unordered_map<BotId, uint64_t> busy_until_seq_; // kBotAlreadyHasJob backoff
+  // Anti-stall watchdog: last position seen + last update at which each bot made
+  // progress (moved / held a job / was actively recharging). Drives ForceUnstick.
+  std::unordered_map<BotId, json::Position> last_pos_;
+  std::unordered_map<BotId, uint64_t> progress_seq_;
+  static constexpr uint64_t kStallWindow = 16; // no-progress updates → force-unstick
   Phase last_logged_phase_{Phase::Bootstrap};
   Phase phase_floor_{Phase::Bootstrap}; // monotonic: phase only advances
   int relocate_cd_{0};
   uint64_t starve_since_seq_{0}; // when a binding tier-1 raw first hit 0 (0=none)
+  // Ramp miner scaling: extra basic miner authorised before the first adv miner
+  // when the ramp is haul-starved; start_basic_miners_ = miner count at ramp start.
+  uint64_t ramp_starve_seq_{0};
+  int ramp_help_miners_{0};
+  int start_basic_miners_{-1};
 
   friend struct CommanderPeer;
 };

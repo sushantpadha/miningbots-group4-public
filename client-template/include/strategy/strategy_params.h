@@ -79,6 +79,18 @@ struct StrategyParams {
   // instant transfer) instead of stationing them out. A/B via MB_COLOCATE=1.
   bool colocate_factories{false};
 
+  // Run 3 trading (A/B). trading: master enable (assembler buys scarce raws with
+  // granite). buy_silicon: skip the advanced miner, buy Silicon from the market
+  // instead. buy_intermediates: buy Steel/Composite to offload the crunch.
+  bool trading{false};
+  bool buy_silicon{false};
+  bool buy_intermediates{false};
+  // market_pump (MB_MARKET_PUMP): buy the Rocket's DIRECT inputs (Circuit +
+  // Reactor Core) outright with granite at an aggressive limit — bypasses the
+  // assembler's per-rocket sub-assembly crafting energy (the throughput ceiling)
+  // and hikes those prices to deny rivals cheap intermediates. Implies trading.
+  bool market_pump{false};
+
 
   static StrategyParams Derive(const json::MapConfig &c) {
     StrategyParams p;
@@ -129,6 +141,26 @@ struct StrategyParams {
     // balance-feed both stacked factories. MB_COLOCATE=1 (use with EXTRA_FACTORIES).
     if (const char *e = std::getenv("MB_COLOCATE"))
       p.colocate_factories = std::atoi(e) != 0;
+    if (const char *e = std::getenv("MB_TRADE"))
+      p.trading = std::atoi(e) != 0;
+    if (const char *e = std::getenv("MB_BUY_SILICON"))
+      p.buy_silicon = std::atoi(e) != 0;
+    if (const char *e = std::getenv("MB_BUY_INTERMEDIATES"))
+      p.buy_intermediates = std::atoi(e) != 0;
+    if (const char *e = std::getenv("MB_MARKET_PUMP"))
+      p.market_pump = std::atoi(e) != 0;
+    if (p.market_pump)
+      p.trading = true; // pump buys via MaybeTrade, gated on trading
+    // buy_silicon kills the whole adv-miner ramp: Silicon is the only reason for
+    // the advanced miner (10 Steel + 10 Composite to build), and we can just BUY
+    // Silicon (~12 g). Drop the adv miner; the market supplies Silicon. Buying is
+    // routed through MaybeTrade, which is gated on `trading` — so buy_silicon
+    // MUST imply trading, else we'd strip the only Silicon source with nothing to
+    // replace it (guaranteed 0 rockets). Implied here so the flag isn't a footgun.
+    if (p.buy_silicon) {
+      p.target_advanced_miners = 0;
+      p.trading = true;
+    }
     p.relocate_min_gain = std::max(4, diag / 12);
     return p;
   }

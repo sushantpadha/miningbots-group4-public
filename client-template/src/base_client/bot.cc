@@ -7,6 +7,8 @@
 #include "json/action_build_bot.h"
 #include "json/action_craft_request.h"
 #include "json/action_explode_request.h"
+#include "json/action_trade_request.h"
+#include "json/action_cancel_trade_request.h"
 #include "json/resource_chunk.h"
 #include "json/variant.h"
 #include "glaze/glaze.hpp"
@@ -133,5 +135,41 @@ namespace miningbots::client {
       std::string json_str=glz::write_json(request);
       SPDLOG_INFO("Request: {}",json_str);
       return server_api_->send_explode_request(json_str);
+    }
+    std::string Bot::Buy(ResourceId resource_id,int quantity,int limit_price){
+      miningbots::json::ActionTradeRequest request;
+      request.bot_id=bot_id_;
+      request.game_id=game_id_;
+      request.player_id=player_id_;
+      request.player_key=player_key_;
+      request.resource_id=resource_id;
+      request.quantity=quantity;
+      request.limit_price=limit_price;
+      std::string json_str=glz::write_json(request);
+      SPDLOG_INFO("Request: {}",json_str);
+      return server_api_->send_buy_request(json_str);
+    }
+    std::string Bot::Sell(ResourceId resource_id,int quantity,int limit_price){
+      miningbots::json::ActionTradeRequest request;
+      request.bot_id=bot_id_;
+      request.game_id=game_id_;
+      request.player_id=player_id_;
+      request.player_key=player_key_;
+      request.resource_id=resource_id;
+      request.quantity=quantity;
+      request.limit_price=limit_price;
+      std::string json_str=glz::write_json(request);
+      SPDLOG_INFO("Request: {}",json_str);
+      return server_api_->send_sell_request(json_str);
+    }
+    std::string Bot::CancelOrder(Id order_id){
+      miningbots::json::ActionCancelTradeRequest request;
+      request.game_id=game_id_;
+      request.player_id=player_id_;
+      request.player_key=player_key_;
+      request.order_id=order_id;
+      std::string json_str=glz::write_json(request);
+      SPDLOG_INFO("Request: {}",json_str);
+      return server_api_->send_cancel_order_request(json_str);
     }
 }

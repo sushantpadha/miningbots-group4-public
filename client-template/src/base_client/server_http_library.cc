@@ -106,6 +106,35 @@ namespace miningbots::client {
             cpr::Parameters{
                 {"game_id", game_id},
             });
-        return response.text;    
+        return response.text;
+    }
+    std::string Server::send_trade_config_request(){
+        auto response = cpr::Get(cpr::Url{fmt::format("{}://{}:{}/trade_config", protocol_, hostname_, port_)},
+            cpr::Header{{"Content-Type", "application/json"}});
+        return response.text;
+    }
+    std::string Server::send_buy_request(std::string json_str){
+        auto response = cpr::Post(cpr::Url{fmt::format("{}://{}:{}/buy", protocol_, hostname_, port_)},
+            cpr::Header{{"Content-Type", "application/json"}},
+            cpr::Parameters{
+                {"request", json_str},
+            });
+        return response.text;
+    }
+    std::string Server::send_sell_request(std::string json_str){
+        auto response = cpr::Post(cpr::Url{fmt::format("{}://{}:{}/sell", protocol_, hostname_, port_)},
+            cpr::Header{{"Content-Type", "application/json"}},
+            cpr::Parameters{
+                {"request", json_str},
+            });
+        return response.text;
+    }
+    std::string Server::send_cancel_order_request(std::string json_str){
+        auto response = cpr::Post(cpr::Url{fmt::format("{}://{}:{}/cancel_order", protocol_, hostname_, port_)},
+            cpr::Header{{"Content-Type", "application/json"}},
+            cpr::Parameters{
+                {"request", json_str},
+            });
+        return response.text;
     }
 }

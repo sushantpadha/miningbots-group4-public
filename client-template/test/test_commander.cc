@@ -22,6 +22,7 @@ using miningbots::client::IntentDelivering;
 using miningbots::client::IntentIdle;
 using miningbots::client::IntentMining;
 using miningbots::client::IntentMovingToMine;
+using miningbots::client::IntentRelocating;
 using miningbots::client::IntentScouting;
 using miningbots::client::Nav;
 using miningbots::client::ProductionPlan;
@@ -64,6 +65,16 @@ struct MockBot {
   std::string Craft(int recipe_id) {
     calls.push_back("craft " + std::to_string(recipe_id));
     return "{\"job_id\":7}";
+  }
+  std::string Buy(uint16_t rid, int qty, int lim) {
+    calls.push_back("buy " + std::to_string(rid) + " " + std::to_string(qty) +
+                    " " + std::to_string(lim));
+    return "{\"job_id\":0}";
+  }
+  std::string Sell(uint16_t rid, int qty, int lim) {
+    calls.push_back("sell " + std::to_string(rid) + " " + std::to_string(qty) +
+                    " " + std::to_string(lim));
+    return "{\"job_id\":0}";
   }
 };
 
@@ -110,6 +121,28 @@ struct CommanderPeer {
                               World &w, Phase p, const Nav &fnav) {
     return c.PickMinerGoal(id, st, w, p, fnav);
   }
+  static Intent ForceUnstick(Commander &c, BotId id, const BotState &st,
+                             World &w) {
+    return c.ForceUnstick(id, st, w);
+  }
+  static void SetTargets(Commander &c, int scouts, int basic, int adv) {
+    c.targets_.scouts = scouts;
+    c.targets_.basic_miners = basic;
+    c.targets_.advanced_miners = adv;
+  }
+  static std::optional<int> CraftTowardBuild(Commander &c, const World &w) {
+    bool bank = false;
+    return c.CraftTowardBuild(w, bank);
+  }
+  static Intent StockpileMine(Commander &c, BotId id, const BotState &st,
+                              World &w, const Nav &nav) {
+    return c.TryMine(id, st, w, nav, [](ResourceId) { return true; },
+                     /*ignore_demand=*/true, /*balance=*/true);
+  }
+  static void RampScaleMiners(Commander &c, const World &w) {
+    c.RampScaleMiners(w);
+  }
+  static int RampHelpMiners(Commander &c) { return c.ramp_help_miners_; }
   static void Reserve(Commander &c, P p, BotId id) { c.ReserveMine(p, id); }
   static void SetIntent(Commander &c, BotId id, Intent i) {
     c.intents_[id] = std::move(i);
@@ -834,4 +867,166 @@ TEST(IntentMachine, MiningClearsBlockerTile) {
   EXPECT_EQ(ExecuteIntent(intent, st, bot, w), Step::Issued);
   ASSERT_EQ(bot.calls.size(), 1u);
   EXPECT_EQ(bot.calls[0], "mine 5,5 r0 a80");
+}
+
+// ----------------------------------------------------- anti-stall watchdog --
+
+// A wedged miner (no goal, no progress) must ALWAYS be handed a movement intent
+// by ForceUnstick — never left Idle when any move is possible. This is the core
+// guarantee that a mining bot can't sit frozen and stop working.
+TEST(Commander, ForceUnstickMovesStalledMiner) {
+  auto cfg = MakeRun2Config(12, 12, 20);
+  World w = MakeWorld(cfg, P{1, 1}); // factory at (1,1); whole map revealed
+  Commander cmd(cfg);
+  CommanderPeer::SetPlan(cmd, w);
+  BotState miner;
+  miner.variant = V::kMiningBot;
+  miner.position = P{9, 9};
+  miner.energy = 1000;
+  Intent i = CommanderPeer::ForceUnstick(cmd, 2, miner, w);
+  // Never idle — a clear route exists, so it must move (toward the factory).
+  ASSERT_FALSE(std::holds_alternative<IntentIdle>(i));
+  ASSERT_TRUE(std::holds_alternative<IntentRelocating>(i));
+  // The move target steps the bot closer to the factory than it started.
+  const auto &r = std::get<IntentRelocating>(i);
+  int d0 = std::max(std::abs(9 - 1), std::abs(9 - 1));
+  int d1 = std::max(std::abs((int)r.dest.x - 1), std::abs((int)r.dest.y - 1));
+  EXPECT_LE(d1, d0);
+}
+
+// With a route home blocked, ForceUnstick still must not idle: it falls back to
+// moving toward the farthest reachable tile (vantage change / map reveal).
+TEST(Commander, ForceUnstickNeverIdleWhenAnyMoveExists) {
+  auto cfg = MakeRun2Config(12, 12, 20);
+  // Factory off in a corner; reveal only a patch around the miner so it has
+  // reachable tiles but the factory route may be unknown/blocked.
+  World w = MakeWorldPartial(cfg, P{1, 1}, 1); // factory patch tiny
+  // Reveal a separate walkable patch around the miner at (9,9).
+  json::Update u;
+  u.player_id = 1;
+  for (int x = 7; x <= 11; ++x)
+    for (int y = 7; y <= 11; ++y)
+      u.land_updates.push_back(Land(x, y, true));
+  w.Ingest(u);
+  Commander cmd(cfg);
+  CommanderPeer::SetPlan(cmd, w);
+  BotState miner;
+  miner.variant = V::kMiningBot;
+  miner.position = P{9, 9};
+  miner.energy = 1000;
+  Intent i = CommanderPeer::ForceUnstick(cmd, 2, miner, w);
+  EXPECT_FALSE(std::holds_alternative<IntentIdle>(i));
+}
+
+// ------------------------------------------------ build-bill craft ordering --
+
+// Regression for a real self-play loss: a bot that held Steel and Composite both
+// SHORT of the advanced-miner bill oscillated — it crafted Steel up to the
+// requirement, then crafted Composite (which consumes 2 Steel each), dropping
+// Steel back below the requirement, so the build (which needs BOTH at once) never
+// fired (builds=0) and the whole rocket chain stalled at 7 rockets. The scheduler
+// must craft the CONSUMER (Composite) first and bank the FEEDSTOCK (Steel) last.
+TEST(Commander, CraftTowardBuildMakesConsumerBeforeFeedstock) {
+  auto cfg = MakeRun2Config(12, 12, 20);
+  World w = MakeWorld(cfg, P{1, 1});
+  // Factory short of BOTH components (need 10 Steel + 10 Composite), with ample
+  // raws so either recipe is individually feasible.
+  w.our_bots[1].energy = 1000;
+  // FactoryHolding reads the aggregated factory_cargo, not the bot's own cargo.
+  w.factory_cargo = {{.id = 6, .amount = 8},  {.id = 8, .amount = 2},
+                     {.id = 1, .amount = 50}, {.id = 0, .amount = 50},
+                     {.id = 2, .amount = 50}, {.id = 4, .amount = 50}};
+  Commander cmd(cfg);
+  CommanderPeer::SetTargets(cmd, 0, 0, 1); // advanced miner is the pending build
+  CommanderPeer::SetPlan(cmd, w);
+  auto rid = CommanderPeer::CraftTowardBuild(cmd, w);
+  ASSERT_TRUE(rid.has_value());
+  // Recipe 2 = Composite (the consumer); recipe 0 = Steel (the feedstock).
+  // Must pick Composite first so Steel is not drained below the build need.
+  EXPECT_EQ(*rid, 2);
+}
+
+// ----------------------------------------------- balanced stockpile mining --
+
+// Regression for over-stockpiling: with no demand signal, idle miners used to
+// mine the NEAREST raw, ballooning one bin (Copper to 330, Granite to 511, the
+// adv miner's Silicon to 163 were all observed self-play) while other bins sat
+// empty and the chain starved. The stockpile rung must BALANCE — mine the raw the
+// factory holds the LEAST of, even if it is farther, not the nearest.
+TEST(Commander, StockpileBalancesBinsNotNearest) {
+  auto cfg = MakeRun2Config(14, 14, 20);
+  // Granite(id0) NEAR the miner but already overstocked; Copper(id4) FAR but
+  // empty. Balance must choose Copper despite the extra distance.
+  World w = MakeWorld(cfg, P{1, 1},
+                      {Land(3, 3, true, {{.id = 0, .amount = 100}}),
+                       Land(11, 11, true, {{.id = 4, .amount = 100}})});
+  w.factory_cargo = {{.id = 0, .amount = 200}, {.id = 4, .amount = 0}};
+  Commander cmd(cfg);
+  CommanderPeer::SetPlan(cmd, w);
+  BotState miner;
+  miner.variant = V::kMiningBot;
+  miner.position = P{2, 2}; // adjacent to the near Granite tile
+  miner.energy = 1000;
+  Nav nav = Bfs(miner.position, w);
+  Intent i = CommanderPeer::StockpileMine(cmd, 2, miner, w, nav);
+  ASSERT_FALSE(std::holds_alternative<IntentIdle>(i));
+  // Whether it ends up Moving or already adjacent, it must target Copper (id4),
+  // the under-stocked bin — never the nearer overstocked Granite (id0).
+  ResourceId picked = std::holds_alternative<IntentMovingToMine>(i)
+                          ? std::get<IntentMovingToMine>(i).resource_id
+                          : std::get<IntentMining>(i).resource_id;
+  EXPECT_EQ(picked, 4);
+}
+
+// -------------------------------------------------- ramp miner scaling ------
+
+// A starved ramp (factory wants the advanced miner but the lone miner can't haul
+// its inputs, so the factory is raw-blocked toward the build) must authorise ONE
+// extra basic miner after a sustained window — so the adv miner gets funded sooner
+// instead of arriving catastrophically late. A healthy ramp (factory CAN craft
+// toward the build) must never trip it.
+TEST(Commander, RampScaleAddsHelperMinerWhenStarved) {
+  auto cfg = MakeRun2Config(14, 14, 20);
+  World w = MakeWorld(cfg, P{1, 1});
+  // Factory holds NOTHING craftable toward the adv miner (no Steel/Composite, no
+  // Steel raws) → CraftTowardBuild is raw-blocked, build unaffordable. Ramping
+  // (no advanced miner exists).
+  w.our_bots[1].energy = 1000;
+  w.factory_cargo = {};
+  Commander cmd(cfg);
+  CommanderPeer::SetTargets(cmd, 0, 0, 1); // advanced miner is the pending build
+  EXPECT_EQ(CommanderPeer::RampHelpMiners(cmd), 0);
+  json::Update empty;
+  empty.player_id = 1;
+  // Advance update_seq past the ramp grace deadline (1300) + the block window.
+  for (int i = 0; i < 1600; ++i) {
+    w.Ingest(empty);
+    CommanderPeer::SetPlan(cmd, w);
+    CommanderPeer::RampScaleMiners(cmd, w);
+  }
+  EXPECT_EQ(CommanderPeer::RampHelpMiners(cmd), 1); // exactly one helper, capped
+}
+
+// Inverse: a ramp that is NOT raw-blocked (factory can craft toward the build)
+// must never authorise a helper miner — protects the steady-state single-miner
+// optimum on compact spawns.
+TEST(Commander, RampScaleStaysQuietWhenNotStarved) {
+  auto cfg = MakeRun2Config(14, 14, 20);
+  World w = MakeWorld(cfg, P{1, 1});
+  // Factory holds ample Steel raws so CraftTowardBuild always has Steel to craft
+  // → never raw-blocked → never trips. Set the assembler's OWN cargo: each
+  // Ingest() recomputes factory_cargo from it.
+  w.our_bots[1].energy = 1000;
+  w.our_bots[1].cargo = {{.id = 0, .amount = 300}, {.id = 2, .amount = 100},
+                         {.id = 4, .amount = 100}, {.id = 1, .amount = 100}};
+  Commander cmd(cfg);
+  CommanderPeer::SetTargets(cmd, 0, 0, 1);
+  json::Update empty;
+  empty.player_id = 1;
+  for (int i = 0; i < 300; ++i) {
+    w.Ingest(empty);
+    CommanderPeer::SetPlan(cmd, w);
+    CommanderPeer::RampScaleMiners(cmd, w);
+  }
+  EXPECT_EQ(CommanderPeer::RampHelpMiners(cmd), 0);
 }

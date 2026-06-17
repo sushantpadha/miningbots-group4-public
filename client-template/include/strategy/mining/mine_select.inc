@@ -9,11 +9,18 @@
   std::optional<MineTarget>
   FindMineTarget(BotId id, const World &world, const Nav &nav,
                  const std::function<bool(ResourceId)> &pred,
-                 bool ignore_demand = false) const {
+                 bool ignore_demand = false, bool balance = false) const {
     static const int dx[] = {1, -1, 0, 0};
     static const int dy[] = {0, 0, 1, -1};
     std::optional<MineTarget> best;
-    int best_d = std::numeric_limits<int>::max();
+    // Ranking key, lower is better. Default = nearest (distance). In BALANCE mode
+    // (stockpile, where there is no demand signal to follow) we instead prefer the
+    // reachable raw the factory holds the LEAST of, breaking ties by distance.
+    // This stops idle miners ballooning whatever raw is nearest (Copper to 330,
+    // Granite to 511, the adv miner's Silicon to 163 were all observed) while
+    // other bins — including the binding one — sit empty. Distances are bounded by
+    // the reachable nav set, so it never far-thrashes. Scale: 1e6 ⪢ any path.
+    double best_key = std::numeric_limits<double>::max();
     for (const auto &[pos, chunks] : world.resource_tiles) {
       if (MineReservedByOther(pos, id))
         continue;
@@ -27,8 +34,11 @@
         if (!world.InBounds(a.x, a.y) || !nav.reached(a))
           continue;
         int d = nav.steps_to(a);
-        if (d < best_d) {
-          best_d = d;
+        double key = balance
+                         ? (double)world.FactoryHolding(pick->first) * 1e6 + d
+                         : (double)d;
+        if (key < best_key) {
+          best_key = key;
           best = MineTarget{pos, a, pick->first, pick->second};
         }
       }
@@ -38,8 +48,8 @@
 
   Intent TryMine(BotId id, const BotState &state, World &world, const Nav &nav,
                  const std::function<bool(ResourceId)> &pred,
-                 bool ignore_demand = false) {
-    auto t = FindMineTarget(id, world, nav, pred, ignore_demand);
+                 bool ignore_demand = false, bool balance = false) {
+    auto t = FindMineTarget(id, world, nav, pred, ignore_demand, balance);
     if (!t)
       return IntentIdle{};
     if (!ReserveMine(t->tile, id))

@@ -8,6 +8,7 @@
 #include "base_client/bot.h"
 #include "commander.h"
 #include "json/map_config.h"
+#include "json/trade_config.h"
 #include "json/update.h"
 #include "world.h"
 
@@ -18,8 +19,9 @@ namespace miningbots::client {
 
 class Strategy {
 public:
-  Strategy(Server * /*server_api*/, const json::MapConfig &config)
-      : world_(config), commander_(config) {}
+  Strategy(Server * /*server_api*/, const json::MapConfig &config,
+           const json::TradeConfig &trade_config = {})
+      : world_(config), commander_(config, trade_config) {}
 
   void OnUpdate(const json::Update &update, std::vector<Bot> &bots) {
     world_.Ingest(update);

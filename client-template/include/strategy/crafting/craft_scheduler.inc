@@ -147,13 +147,40 @@
     if (!v)
       return std::nullopt;
     Energy_t energy = FactoryEnergy(world);
-    for (const auto &cost : config_.BuildCost(*v)) {
-      if (world.FactoryHolding(cost.id) >= cost.amount)
-        continue; // already hold enough of this component
-      if (RecipeIdFor(cost.id) < 0)
-        continue; // raw component — mining supplies it
-      if (auto rid = CraftToProduce(world, cost.id, energy, bank))
-        return rid;
+    const auto &cost = config_.BuildCost(*v);
+    // ORDER MATTERS. A component that is itself a recipe INPUT to another
+    // component in the same bill is "feedstock" (e.g. Steel feeds Composite). It
+    // MUST be banked LAST: crafting the consumer (Composite) drains the feedstock
+    // (Steel), so topping the feedstock up first just gets it drained again and
+    // the build — which needs ALL components on hand AT ONCE — never fires. This
+    // was a real self-play loss: a bot oscillated Steel↔Composite and never built
+    // its advanced miner (builds=0), stalling the whole rocket chain. So: craft
+    // the consumers to target first (pass 0), then the feedstock (pass 1).
+    auto is_feedstock = [&](ResourceId cid) {
+      for (const auto &other : cost) {
+        if (other.id == cid)
+          continue;
+        int orid = RecipeIdFor(other.id);
+        if (orid < 0)
+          continue;
+        for (const auto &in : config_.craft_recipes[orid].inputs)
+          if (in.id == cid)
+            return true;
+      }
+      return false;
+    };
+    for (int pass = 0; pass < 2; ++pass) {
+      bool want_feedstock = (pass == 1);
+      for (const auto &c : cost) {
+        if (is_feedstock(c.id) != want_feedstock)
+          continue;
+        if (world.FactoryHolding(c.id) >= c.amount)
+          continue; // already hold enough of this component
+        if (RecipeIdFor(c.id) < 0)
+          continue; // raw component — mining supplies it
+        if (auto rid = CraftToProduce(world, c.id, energy, bank))
+          return rid;
+      }
     }
     return std::nullopt;
   }
