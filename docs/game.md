@@ -87,7 +87,7 @@ All crafting is done by factory bots via `POST /craft`. Read recipes from `craft
 | Output | Output ID | Inputs (post-multiplier) | Craft energy | Craft time |
 | --- | --- | --- | ---: | ---: |
 | Steel | 6 | 6 Granite + 2 Adamantite + 10 Copper | 200 | 200 000 µs |
-| Circuit | 7 | 10 Vibranium + 2 Granite + 10 Silicon | 200 | 400 000 µs |
+| Circuit | 7 | 3 Granite + 10 Vibranium + 10 Silicon | 200 | 400 000 µs |
 | Composite | 8 | 2 Steel + 5 Vibranium | 300 | 200 000 µs |
 | Reactor Core | 9 | 2 Adamantite + 4 Unobtanium + 10 Silicon | 500 | 1 200 000 µs |
 | Rocket Part | 10 | 2 Steel + 1 Composite + 1 Circuit + 1 Reactor Core | 800 | 2 000 000 µs |
@@ -101,15 +101,15 @@ Build order: Steel → Circuit + Composite → Reactor Core → Rocket Part.
   2 Steel         = 12 Granite + 4 Adamantite + 20 Copper
   1 Composite     = 2 Steel + 5 Vibranium
                   = 12 Granite + 4 Adamantite + 20 Copper + 5 Vibranium
-  1 Circuit       = 10 Vibranium + 2 Granite + 10 Silicon
+  1 Circuit       = 3 Granite + 10 Vibranium + 10 Silicon
   1 Reactor Core  = 2 Adamantite + 4 Unobtanium + 10 Silicon
 
 Total per Rocket Part:
-  Granite:    26
+  Granite:    27
   Vibranium:  15
-  Adamantite:  8
+  Adamantite: 10
   Unobtanium:  4
-  Copper:     20
+  Copper:     40
   Silicon:    20
 ```
 
@@ -169,11 +169,31 @@ Standard: 1 `kFactoryBot` + 2 `kMiningBot`. All start on the same traversable ti
 
 Read all energy values from `/map_config`.
 
-| Parameter | Example value |
+| Parameter | Value |
 | --- | --- |
 | `max_bot_energy` | 1000 |
 | `energy_recharge_interval` | 640 000 µs |
 | `energy_recharge_per_interval` | 200 |
+| `max_bots_per_player` | 200 |
+| `tick_interval` | 32 ms |
+
+### Action parameters (from `/map_config`)
+
+| Action | Parameter | Value |
+| --- | --- | --- |
+| Scan | `action_scan_energy` | 400 |
+| Scan | `action_scan_interval` | 64 000 µs |
+| Scan | `action_scan_radius` | 2 |
+| Scan | `action_scan_max_distance` | 10 |
+| Mine | `action_mine_max_distance` | 1 |
+| Transfer | `action_transfer_interval` | 128 000 µs |
+| Transfer | `action_transfer_energy_per_interval` | 100 |
+| Transfer | `action_transfer_amount_per_interval` | 60 |
+| Transfer | `action_transfer_max_distance` | 1 |
+| Build | `action_buildbot_energy` | 1000 |
+| Explode | `action_explode_minimum_energy` | 200 |
+| Explode | `action_explode_energy_per_radius` | 300 |
+| Explode | `action_explode_interval` | 32 000 µs |
 
 Energy is not deducted continuously. Jobs divide into intervals. The first interval's cost is paid on accept; each subsequent interval is paid at its checkpoint. If a bot cannot pay at a checkpoint the job cancels with `kCancelledInsufficientEnergy`.
 
@@ -314,6 +334,39 @@ Connect to `/trades` and send `{ "game_id": <id> }`. You receive:
 ### Trade config (`GET /trade_config`)
 
 Returns all trading balance parameters: NPC start delay and refresh interval, ladder shape, price drift and clamp, seed fair prices, holding cap and tax curve. Always read these from the server.
+
+| Parameter | Value | Notes |
+| --- | --- | --- |
+| `market_maker_start_delay` | 30 000 000 µs | NPC silent for first ~30 s |
+| `market_refresh_interval` | 10 000 000 µs | NPC refreshes every ~10 s |
+| `market_tiers` | 5 | Ladder depth |
+| `market_tier_base_qty` | 10 | Qty at best price |
+| `market_tier_qty_step` | 10 | Qty added per tier |
+| `market_spread` | 2 | Granite spread around fair price |
+| `market_tier_price_step` | 1 | Price step per tier |
+| `market_price_drift_factor` | 0.05 | Fair price drift per fill |
+| `market_price_min` | 1 | Fair price floor |
+| `market_price_max` | 100 | Fair price ceiling (except Rocket Part) |
+| `market_holding_cap_base` | 200 | Base holding cap |
+| `market_holding_cap_per_bot` | 150 | Per non-factory bot |
+| `market_tax_step_pct` | 20 | % over cap per tax step |
+| `market_tax_energy_per_step` | 20 | Energy regen lost per step |
+| `market_tax_max_pct` | 400 | % over cap at zero regen |
+
+#### Seed fair prices (granite per unit)
+
+| Resource | ID | Seed price |
+| --- | ---: | ---: |
+| Vibranium | 1 | 7 |
+| Adamantite | 2 | 9 |
+| Unobtanium | 3 | 12 |
+| Copper | 4 | 6 |
+| Silicon | 5 | 12 |
+| Steel | 6 | 140 |
+| Circuit | 7 | 160 |
+| Composite | 8 | 180 |
+| Reactor Core | 9 | 280 |
+| Rocket Part | 10 | 600 000 |
 
 ### Holding tax
 
