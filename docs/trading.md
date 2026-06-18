@@ -95,7 +95,7 @@ Connect to the `/trades` websocket and send a subscribe message with the game id
 You then receive:
 
 - A **market snapshot** immediately on subscribe and again on every NPC refresh. It lists, per resource, the current `fair_price` and the resting `bids` and `asks` (each order has `id`, `resource_id`, `side`, `quantity`, and `price_per_unit`).
-- A **trade event** every time a fill happens anywhere on the market: `resource_id`, `side`, `quantity`, `price_per_unit`, and `time_stamp`. Use this to track where the price is moving.
+- Public market events when orders are created, cancelled, and filled. Fill events include `resource_id`, `side`, `quantity`, `price_per_unit`, and `time_stamp`. Use fill events to track where the price is moving.
 
 The `/trades` feed is public market data: it never reveals which team owns an order.
 

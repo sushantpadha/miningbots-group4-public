@@ -1,12 +1,12 @@
 # Live Map Config Snapshot
 
-Created: 2026-06-18 06:24:23 UTC.
+Created: 2026-06-18 07:38:17 UTC.
 
-Source: `GET http://trainers.tnkr.be:35004/map_config?game_id=3194926758`.
+Source: `GET http://trainers.tnkr.be:35004/map_config?game_id=4219588661`.
 
 Cred check: `client-template/config/server_config.json` points `35024`, but that port refused connection. `client-template/config/server_config_comp.json` points `35004`, live. No player key needed for `/map_config`.
 
-Regenerate when server restarts or config changes. Trust live `/map_config` over this snapshot. Pair with [game.md](game.md) for rules/strategy semantics and [trade_config.md](trade_config.md) for market values.
+This snapshot is the current authoritative handoff data. Regenerate when server restarts or config changes. Trust live `/map_config` over this snapshot. Pair with [game.md](game.md) for rules/strategy semantics and [trade_config.md](trade_config.md) for market values.
 
 ## Game
 
@@ -69,15 +69,17 @@ Raw for win: 540 Granite, 300 Vibranium, 200 Adamantite, 80 Unobtanium, 800 Copp
 
 ## Bots
 
-| variant | cargo | mine t1 | mine t2 | scan | speed | buff | build |
-| --- | ---: | --- | --- | --- | ---: | --- | --- |
-| `kFactoryBot` | infinite | no | no | none | 1 | none | 400 Vibranium + 50 Adamantite |
-| `kMiningBot` | 100 | yes | no | r2/d7 | 1 | none | 50 Vibranium |
-| `kAdvancedMinerBot` | 100 | yes | yes | r2/d7 | 1 | none | 10 Steel + 10 Composite |
-| `kHaulerBot` | 2000 | no | no | none | 1 | none | 10 Steel + 5 Circuit |
-| `kScoutBot` | 0 | no | no | r4/d15 | 2 | radius 2, mine x2 | 4 Steel |
-| `kDisruptorBot` | 0 | no | no | none | 2 | blast r3 | 4 Steel + 2 Circuit |
+| variant | cargo | mine t1 | mine t2 | scan | speed | special | build | changed from previous |
+| --- | ---: | --- | --- | --- | ---: | --- | --- | --- |
+| `kFactoryBot` | infinite | no | no | none | 1 | none | 400 Vibranium + 50 Adamantite | - |
+| `kMiningBot` | 50 | yes | no | r2/d7 | 1 | none | 50 Vibranium | cargo was 100 |
+| `kAdvancedMinerBot` | 50 | yes | yes | r2/d7 | 1 | none | 10 Steel + 10 Composite | cargo was 100 |
+| `kHaulerBot` | 2000 | no | no | none | 1 | none | 6 Steel + 2 Circuit | build was 10 Steel + 5 Circuit |
+| `kScoutBot` | 5 | no | no | r4/d15 | 2 | buff radius 5, mine x2 | 2 Steel | cargo was 0; buff radius was 2; build was 4 Steel |
+| `kDisruptorBot` | 0 | no | no | none | 2 | blast radius 5 | 2 Steel + 1 Circuit | blast radius was 3; build was 4 Steel + 2 Circuit |
 
-Build energy: global 1000, except Scout and Disruptor 500. Build time: instant for variants with override 0.
+Build energy: global 1000, except Scout and Disruptor 400 (was 500). Build time: instant for variants with override 0.
+
+Note: current live map data says Hauler costs `6 Steel + 2 Circuit` (`id=7`), not Copper.
 
 Initial resources in config: ids `1`, `2`.

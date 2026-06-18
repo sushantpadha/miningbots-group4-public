@@ -44,11 +44,11 @@ Resource tiles block movement until mined empty. Movement follows a Bresenham li
 Treat `bot_updates` as truth for actual starting bots, positions, energy, cargo, and job state.
 
 - `kFactoryBot`: infinite cargo, crafts, builds, trades, can move.
-- `kMiningBot`: mines tier 1, cargo 100.
-- `kAdvancedMinerBot`: mines tier 1 and tier 2, cargo 100.
+- `kMiningBot`: mines tier 1, cargo 50.
+- `kAdvancedMinerBot`: mines tier 1 and tier 2, cargo 50.
 - `kHaulerBot`: cargo 2000, transport only.
-- `kScoutBot`: fast scanner, buffs nearby miner speed.
-- `kDisruptorBot`: fast, explodes, zeroes nearby energy, then dies.
+- `kScoutBot`: fast scanner, buffs nearby miner speed within radius 5.
+- `kDisruptorBot`: fast, explodes with blast radius 5, zeroes nearby energy, then dies.
 
 Only factory bots build. Builds consume resources and energy on accept. Current bot costs and variant overrides are in [map_config.md](map_config.md#bots).
 
@@ -119,7 +119,7 @@ Important behavior:
 - Resting buy escrows Granite immediately.
 - Resting sell escrows resource immediately.
 - Cancel order refunds escrow to owning factory.
-- `/trades` websocket gives public market snapshots and fills.
+- `/trades` websocket gives public market snapshots plus order create/cancel and fill events.
 - Holdings tax counts all cargo plus escrowed resources. Cap and tax math are in [trade_config.md](trade_config.md#holding-tax).
 - Factory bots do not increase holding cap.
 

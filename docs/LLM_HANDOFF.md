@@ -1,7 +1,8 @@
 # MiningBots group4 — LLM Handoff
 
 Deep context for an LLM picking up this codebase. Read this, then `docs/OVERVIEW.md`,
-then `docs/game.md` (the authoritative game spec). Treat `apiary.md` as **stale**.
+then `docs/game.md`, `docs/map_config.md`, and `docs/trade_config.md` (the authoritative
+handoff specs). Treat `apiary.md` as **stale**.
 
 ---
 
@@ -32,9 +33,10 @@ can mine it. Everything 6–10 is crafted (factory only).
 **Per-20-rocket raw demand ≈ Copper 800, Silicon 400, Granite 540, Vib 300, Adam 200, Unob 80** (~2320 units). Copper and tier-2 Silicon are the big sinks.
 
 ### Bots / build costs
-Factory (assembler, crafts+builds+holds win), MiningBot (50 Vib), AdvancedMinerBot
-(10 Steel + 10 Composite; mines tier-2), Hauler, Scout (4 Steel; buff radius speeds
-nearby miners), Disruptor. Spawn = 1 factory + 2 mining bots.
+Factory (assembler, crafts+builds+holds win), MiningBot (50 Vib, cargo 50),
+AdvancedMinerBot (10 Steel + 10 Composite; mines tier-2, cargo 50), Hauler
+(6 Steel + 2 Circuit), Scout (2 Steel; cargo 5; buff radius 5), Disruptor
+(2 Steel + 1 Circuit; blast radius 5). Spawn = 1 factory + 2 mining bots.
 
 ### Holding tax (key economic mechanic, game.md §Holding tax)
 - `cap = 200 + 150 × (your NON-factory bot count)` — factory bots don't raise it.
@@ -46,7 +48,8 @@ nearby miners), Disruptor. Spawn = 1 factory + 2 mining bots.
 ### Market (Run-3, game.md) — exists but is a trap
 HTTP `/buy` `/sell` `/cancel_order`, params from `/trade_config`, snapshots via a
 `/trades` ws. NPC market-maker posts a 5-tier ask/bid ladder around a drifting fair
-price (starts ~30s in, refreshes ~10s). Seed prices: raws cheap (Si 12, Unob 12),
+price (starts ~30s in, refreshes ~10s). `/trades` now publishes order create/cancel
+and fill events. Seed prices: Vib 7, Adam 11, Unob 24, Copper 8, Silicon 16;
 **intermediates expensive (Steel 140, Circuit 160, Composite 180, Reactor 280).**
 See §5 for why we don't use it.
 

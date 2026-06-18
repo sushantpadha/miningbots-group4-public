@@ -23,9 +23,9 @@ Env knobs (market):
   MOCK_TAX=0          disable the holding tax entirely
   MOCK_TAX_BASIS=granite   tax only granite held (default: total cargo units)
   MOCK_MM=0           disable the NPC market maker (no asks/bids to cross)
-  MOCK_START_DELAY_US=N    override market_maker_start_delay (default 5e6 here)
+  MOCK_START_DELAY_US=N    override market_maker_start_delay (default 30e6)
 """
-import asyncio, json, os, random, sys, time
+import asyncio, json, math, os, random, sys, time
 from aiohttp import web, WSMsgType
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 9003
@@ -114,30 +114,31 @@ CFG = {
 VCFG = {v["variant"]: v for v in CFG["variant_configs"]}
 
 # ---------------- trade config (Run 3) ----------------
-# Seed fair prices (granite/unit). Raws cheap; intermediates priced ~ their
-# crafting cost so buying a sub-assembly vs crafting it is a real trade-off.
+# Seed fair prices (granite/unit). Keep fallback values aligned with the
+# latest pulled /trade_config; live_trade_config.json overrides these normally.
 SEED_PRICES = {
-    1: 4,    # Vibranium
-    2: 6,    # Adamantite
-    3: 10,   # Unobtanium
-    4: 3,    # Copper
-    5: 12,   # Silicon
-    6: 8,    # Steel
-    7: 16,   # Circuit
-    8: 14,   # Composite
-    9: 30,   # Reactor Core
+    1: 7,      # Vibranium
+    2: 11,     # Adamantite
+    3: 24,     # Unobtanium
+    4: 8,      # Copper
+    5: 16,     # Silicon
+    6: 140,    # Steel
+    7: 160,    # Circuit
+    8: 180,    # Composite
+    9: 280,    # Reactor Core
+    10: 600000 # Rocket Part
 }
 TRADE_CFG = {
-    "market_maker_start_delay": int(os.environ.get("MOCK_START_DELAY_US", 5_000_000)),
-    "market_refresh_interval": 2_000_000,
+    "market_maker_start_delay": int(os.environ.get("MOCK_START_DELAY_US", 30_000_000)),
+    "market_refresh_interval": 10_000_000,
     "market_tiers": 5,
     "market_tier_base_qty": 10,
     "market_tier_qty_step": 10,
     "market_spread": 2,
-    "market_tier_price_step": 1,
+    "market_price_ratio": 1.1,
     "market_price_drift_factor": 0.05,
     "market_price_min": 1,
-    "market_price_max": 100,
+    "market_price_max": 1000000,
     "market_initial_prices": [{"id": k, "price": v} for k, v in SEED_PRICES.items()],
     "market_holding_cap_base": 200,
     "market_holding_cap_per_bot": 150,
@@ -297,6 +298,8 @@ class Player:
 players = {}
 bots = {}
 orders = {}          # order_id -> resting client order dict
+trade_sockets = set()
+trade_events = []
 started = False
 game_over = False
 game_start_us = 0
@@ -548,6 +551,7 @@ def reset_game():
     """Wipe all match state for a fresh game (keeps the generated map)."""
     global started, game_over, game_start_us, last_mm_refresh
     players.clear(); bots.clear(); orders.clear()
+    trade_events.clear()
     started = False; game_over = False; game_start_us = 0; last_mm_refresh = 0
     fair.clear(); fair.update(SEED_PRICES)
     npc_ask.clear(); npc_bid.clear()
@@ -565,14 +569,14 @@ def regen_ladders():
     tiers = TRADE_CFG["market_tiers"]
     base = TRADE_CFG["market_tier_base_qty"]
     qstep = TRADE_CFG["market_tier_qty_step"]
-    pstep = TRADE_CFG["market_tier_price_step"]
+    ratio = TRADE_CFG["market_price_ratio"]
     spread = TRADE_CFG["market_spread"]
     pmin, pmax = TRADE_CFG["market_price_min"], TRADE_CFG["market_price_max"]
     for rid, f in fair.items():
         asks, bids = [], []
         for k in range(tiers):
-            ap = min(pmax, f + spread + k * pstep)
-            bp = max(pmin, f - spread - k * pstep)
+            ap = min(pmax, math.ceil((f + spread) * (ratio ** k)))
+            bp = max(pmin, math.floor((f - spread) / (ratio ** k)))
             q = base + k * qstep
             asks.append([ap, q]); bids.append([bp, q])
         npc_ask[rid] = asks
@@ -587,134 +591,258 @@ def drift(rid, signed_units):
     fair[rid] = max(TRADE_CFG["market_price_min"],
                     min(TRADE_CFG["market_price_max"], round(f)))
 
+def market_open():
+    return started and NOW() - game_start_us >= TRADE_CFG["market_maker_start_delay"]
+
+def new_order_id():
+    oid = random.randrange(1, 2**31)
+    while oid in orders:
+        oid = random.randrange(1, 2**31)
+    return oid
+
+def order_view(o):
+    return {"id": o["id"], "resource_id": o["resource_id"], "side": o["side"],
+            "quantity": o["quantity"], "price_per_unit": o["price_per_unit"]}
+
+def market_snapshot():
+    resources = []
+    for rid in sorted(fair):
+        bids = [order_view(o) for o in orders.values()
+                if o["resource_id"] == rid and o["side"] == "bid" and o["quantity"] > 0]
+        asks = [order_view(o) for o in orders.values()
+                if o["resource_id"] == rid and o["side"] == "ask" and o["quantity"] > 0]
+        if market_open():
+            for i, (price, qty) in enumerate(npc_bid.get(rid, [])):
+                if qty > 0:
+                    bids.append({"id": -(rid * 1000 + 100 + i), "resource_id": rid,
+                                 "side": "bid", "quantity": qty, "price_per_unit": price})
+            for i, (price, qty) in enumerate(npc_ask.get(rid, [])):
+                if qty > 0:
+                    asks.append({"id": -(rid * 1000 + i), "resource_id": rid,
+                                 "side": "ask", "quantity": qty, "price_per_unit": price})
+        bids.sort(key=lambda x: x["price_per_unit"], reverse=True)
+        asks.sort(key=lambda x: x["price_per_unit"])
+        resources.append({"resource_id": rid, "fair_price": fair[rid],
+                          "bids": bids, "asks": asks})
+    return {"resources": resources}
+
+def queue_trade_event(rid, side, qty, price):
+    if qty > 0:
+        trade_events.append({"resource_id": rid, "side": side, "quantity": qty,
+                             "price_per_unit": price, "time_stamp": NOW()})
+
+def clean_order(oid):
+    if oid in orders and orders[oid]["quantity"] <= 0:
+        orders.pop(oid, None)
+
+def fill_bid_from_ask(bid, ask, qty, price):
+    buyer = bots.get(bid["bot_id"])
+    seller = bots.get(ask["bot_id"])
+    if not buyer or not seller or qty <= 0:
+        return
+    rid = bid["resource_id"]
+    buyer.cargo[rid] = buyer.cargo.get(rid, 0) + qty
+    buyer.cargo[0] = buyer.cargo.get(0, 0) + qty * (bid["price_per_unit"] - price)
+    seller.cargo[0] = seller.cargo.get(0, 0) + qty * price
+    bid["escrow"] -= qty * bid["price_per_unit"]
+    bid["quantity"] -= qty
+    ask["escrow_res"] -= qty
+    ask["quantity"] -= qty
+    drift(rid, qty)
+    queue_trade_event(rid, "ask", qty, price)
+    push_bot(buyer); push_bot(seller)
+
+def fill_bid_from_npc_ask(bid, tier, qty):
+    buyer = bots.get(bid["bot_id"])
+    if not buyer or qty <= 0:
+        return
+    price = tier[0]
+    rid = bid["resource_id"]
+    buyer.cargo[rid] = buyer.cargo.get(rid, 0) + qty
+    buyer.cargo[0] = buyer.cargo.get(0, 0) + qty * (bid["price_per_unit"] - price)
+    bid["escrow"] -= qty * bid["price_per_unit"]
+    bid["quantity"] -= qty
+    tier[1] -= qty
+    drift(rid, qty)
+    queue_trade_event(rid, "ask", qty, price)
+    push_bot(buyer)
+
+def fill_ask_from_bid(ask, bid, qty, price):
+    seller = bots.get(ask["bot_id"])
+    buyer = bots.get(bid["bot_id"])
+    if not seller or not buyer or qty <= 0:
+        return
+    rid = ask["resource_id"]
+    buyer.cargo[rid] = buyer.cargo.get(rid, 0) + qty
+    seller.cargo[0] = seller.cargo.get(0, 0) + qty * price
+    bid["escrow"] -= qty * bid["price_per_unit"]
+    bid["quantity"] -= qty
+    ask["escrow_res"] -= qty
+    ask["quantity"] -= qty
+    drift(rid, -qty)
+    queue_trade_event(rid, "bid", qty, price)
+    push_bot(buyer); push_bot(seller)
+
+def fill_ask_from_npc_bid(ask, tier, qty):
+    seller = bots.get(ask["bot_id"])
+    if not seller or qty <= 0:
+        return
+    price = tier[0]
+    rid = ask["resource_id"]
+    seller.cargo[0] = seller.cargo.get(0, 0) + qty * price
+    ask["escrow_res"] -= qty
+    ask["quantity"] -= qty
+    tier[1] -= qty
+    drift(rid, -qty)
+    queue_trade_event(rid, "bid", qty, price)
+    push_bot(seller)
+
+def match_bid(bid):
+    """Fill one bid against the cheapest eligible asks, then NPC asks if open."""
+    rid = bid["resource_id"]
+    while bid["quantity"] > 0:
+        best = None
+        for oid, ask in orders.items():
+            if ask["side"] != "ask" or ask["resource_id"] != rid or ask["quantity"] <= 0:
+                continue
+            if ask["player_id"] == bid["player_id"] or ask["price_per_unit"] > bid["price_per_unit"]:
+                continue
+            cand = ("client", oid, ask["price_per_unit"], ask)
+            if best is None or cand[2] < best[2]:
+                best = cand
+        if market_open():
+            for tier in npc_ask.get(rid, []):
+                if tier[1] > 0 and tier[0] <= bid["price_per_unit"]:
+                    cand = ("npc", None, tier[0], tier)
+                    if best is None or cand[2] < best[2]:
+                        best = cand
+        if best is None:
+            break
+        if best[0] == "client":
+            ask = best[3]
+            qty = min(bid["quantity"], ask["quantity"])
+            fill_bid_from_ask(bid, ask, qty, ask["price_per_unit"])
+            clean_order(best[1])
+        else:
+            tier = best[3]
+            qty = min(bid["quantity"], tier[1])
+            fill_bid_from_npc_ask(bid, tier, qty)
+
+def match_ask(ask):
+    """Fill one ask against the highest eligible bids, then NPC bids if open."""
+    rid = ask["resource_id"]
+    while ask["quantity"] > 0:
+        best = None
+        for oid, bid in orders.items():
+            if bid["side"] != "bid" or bid["resource_id"] != rid or bid["quantity"] <= 0:
+                continue
+            if bid["player_id"] == ask["player_id"] or bid["price_per_unit"] < ask["price_per_unit"]:
+                continue
+            cand = ("client", oid, bid["price_per_unit"], bid)
+            if best is None or cand[2] > best[2]:
+                best = cand
+        if market_open():
+            for tier in npc_bid.get(rid, []):
+                if tier[1] > 0 and tier[0] >= ask["price_per_unit"]:
+                    cand = ("npc", None, tier[0], tier)
+                    if best is None or cand[2] > best[2]:
+                        best = cand
+        if best is None:
+            break
+        if best[0] == "client":
+            bid = best[3]
+            qty = min(ask["quantity"], bid["quantity"])
+            fill_ask_from_bid(ask, bid, qty, bid["price_per_unit"])
+            clean_order(best[1])
+        else:
+            tier = best[3]
+            qty = min(ask["quantity"], tier[1])
+            fill_ask_from_npc_bid(ask, tier, qty)
+
 async def h_buy(req):
     # MOCK_BUY_HANG: simulate the real server's dead market — never respond.
     # The client's cpr::Timeout must turn this into a no-op, not a freeze.
     if os.environ.get("MOCK_BUY_HANG"):
         await asyncio.sleep(600)
     d = qjson(req); p = auth(d)
+    if d.get("game_id") != GAME_ID: return ERR("kInvalidGameId")
     if not p: return ERR("kInvalidPlayer")
     b = get_bot(d, p)
-    if not b or b.variant != "kFactoryBot": return ERR("kInvalidBotOrBusy")
-    if NOW() - game_start_us < TRADE_CFG["market_maker_start_delay"]:
-        return ERR("kMarketNotOpen")
+    if not b: return ERR("kInvalidBot")
+    if b.variant != "kFactoryBot": return ERR("kInvalidActionForThisBotVariant")
     rid = d["resource_id"]; qty = d["quantity"]; limit = d["limit_price"]
-    if rid not in fair: return ERR("kInvalidTradeResource")
-    if qty <= 0 or limit <= 0: return ERR("kInvalidTrade")
-    asks = npc_ask.get(rid, [])
-    filled = 0; spent = 0
-    # cross the NPC ask ladder cheapest-first, paying the resting ask price
-    for tier in asks:
-        if filled >= qty: break
-        ap, aq = tier
-        if ap > limit or aq <= 0: continue
-        can_afford = b.cargo.get(0, 0) // ap if ap > 0 else 0
-        take = min(qty - filled, aq, can_afford)
-        if take <= 0: continue
-        b.cargo[0] = b.cargo.get(0, 0) - take * ap
-        b.cargo[rid] = b.cargo.get(rid, 0) + take
-        tier[1] -= take
-        filled += take; spent += take * ap
-    if filled:
-        drift(rid, filled)  # buying pressure lifts the price
-        push_bot(b)
-    remainder = qty - filled
+    if rid == 0 or rid not in fair or qty <= 0: return ERR("kInvalidTradeResource")
+    if limit <= 0: return ERR("kTradeLimitPriceNotMet")
+    if b.cargo.get(0, 0) < qty * limit: return ERR("kNotEnoughResources")
+    b.cargo[0] -= qty * limit
+    incoming = {"id": 0, "player_id": p.id, "bot_id": b.id, "side": "bid",
+                "resource_id": rid, "quantity": qty, "price_per_unit": limit,
+                "escrow": qty * limit}
+    match_bid(incoming)
     oid = 0
-    # rest the unfilled remainder as a bid order, escrowing granite at the limit
-    if remainder > 0 and b.cargo.get(0, 0) >= remainder * limit:
-        oid = random.randrange(1, 2**31)
-        b.cargo[0] -= remainder * limit
-        orders[oid] = {"order_id": oid, "player_id": p.id, "bot_id": b.id,
-                       "side": "buy", "resource_id": rid, "qty": remainder,
-                       "price": limit, "escrow": remainder * limit}
-        push_bot(b)
-    return web.json_response({"order_id": oid, "filled": filled,
-                              "spent": spent, "resting": remainder if oid else 0})
+    if incoming["quantity"] > 0:
+        oid = incoming["id"] = new_order_id()
+        orders[oid] = incoming
+    else:
+        b.cargo[0] = b.cargo.get(0, 0) + incoming["escrow"]
+    push_bot(b)
+    return web.json_response({"job_id": oid})
 
 async def h_sell(req):
     d = qjson(req); p = auth(d)
+    if d.get("game_id") != GAME_ID: return ERR("kInvalidGameId")
     if not p: return ERR("kInvalidPlayer")
     b = get_bot(d, p)
-    if not b or b.variant != "kFactoryBot": return ERR("kInvalidBotOrBusy")
-    if NOW() - game_start_us < TRADE_CFG["market_maker_start_delay"]:
-        return ERR("kMarketNotOpen")
+    if not b: return ERR("kInvalidBot")
+    if b.variant != "kFactoryBot": return ERR("kInvalidActionForThisBotVariant")
     rid = d["resource_id"]; qty = d["quantity"]; limit = d["limit_price"]
-    if rid not in fair: return ERR("kInvalidTradeResource")
-    if qty <= 0: return ERR("kInvalidTrade")
-    if b.cargo.get(rid, 0) < qty: return ERR("kInsufficientResources")
-    bids = npc_bid.get(rid, [])
-    filled = 0; got = 0
-    for tier in bids:
-        if filled >= qty: break
-        bp, bq = tier
-        if bp < limit or bq <= 0: continue
-        take = min(qty - filled, bq, b.cargo.get(rid, 0))
-        if take <= 0: continue
-        b.cargo[rid] -= take
-        b.cargo[0] = b.cargo.get(0, 0) + take * bp
-        tier[1] -= take
-        filled += take; got += take * bp
-    if filled:
-        drift(rid, -filled)  # selling pressure drops the price
-        push_bot(b)
-    remainder = qty - filled
+    if rid == 0 or rid not in fair or qty <= 0: return ERR("kInvalidTradeResource")
+    if limit <= 0: return ERR("kTradeLimitPriceNotMet")
+    if b.cargo.get(rid, 0) < qty: return ERR("kNotEnoughResources")
+    b.cargo[rid] -= qty
+    incoming = {"id": 0, "player_id": p.id, "bot_id": b.id, "side": "ask",
+                "resource_id": rid, "quantity": qty, "price_per_unit": limit,
+                "escrow_res": qty}
+    match_ask(incoming)
     oid = 0
-    if remainder > 0:  # rest the unfilled remainder as an ask (escrow the goods)
-        oid = random.randrange(1, 2**31)
-        b.cargo[rid] -= remainder
-        orders[oid] = {"order_id": oid, "player_id": p.id, "bot_id": b.id,
-                       "side": "sell", "resource_id": rid, "qty": remainder,
-                       "price": limit, "escrow_res": remainder}
-        push_bot(b)
-    return web.json_response({"order_id": oid, "filled": filled,
-                              "received": got, "resting": remainder if oid else 0})
+    if incoming["quantity"] > 0:
+        oid = incoming["id"] = new_order_id()
+        orders[oid] = incoming
+    else:
+        b.cargo[rid] = b.cargo.get(rid, 0) + incoming["escrow_res"]
+    push_bot(b)
+    return web.json_response({"job_id": oid})
 
 async def h_cancel(req):
     d = qjson(req); p = auth(d)
+    if d.get("game_id") != GAME_ID: return ERR("kInvalidGameId")
     if not p: return ERR("kInvalidPlayer")
     oid = d.get("order_id")
     o = orders.get(oid)
-    if not o or o["player_id"] != p.id: return ERR("kInvalidOrder")
+    if not o: return ERR("kInvalidOrderId")
+    if o["player_id"] != p.id: return ERR("kNotYourOrder")
     b = bots.get(o["bot_id"])
     if b:  # refund escrow to the owning factory
-        if o["side"] == "buy":
+        if o["side"] == "bid":
             b.cargo[0] = b.cargo.get(0, 0) + o["escrow"]
         else:
             b.cargo[o["resource_id"]] = b.cargo.get(o["resource_id"], 0) + o["escrow_res"]
         push_bot(b)
     orders.pop(oid, None)
-    return web.json_response({"result": "kSuccess"})
+    return web.json_response({"job_id": 0})
 
 def match_resting():
-    """At each refresh, try to fill resting client orders against fresh NPC ladders."""
+    """At each refresh, fill resting client orders against each other and fresh NPC ladders."""
     for oid in list(orders.keys()):
         o = orders.get(oid)
         if not o: continue
-        b = bots.get(o["bot_id"])
-        if not b: orders.pop(oid, None); continue
-        rid = o["resource_id"]
-        if o["side"] == "buy":
-            for tier in npc_ask.get(rid, []):
-                if o["qty"] <= 0: break
-                ap, aq = tier
-                if ap > o["price"] or aq <= 0: continue
-                take = min(o["qty"], aq)
-                b.cargo[rid] = b.cargo.get(rid, 0) + take
-                refund = take * (o["price"] - ap)  # paid escrow at limit; rebate diff
-                if refund > 0: b.cargo[0] = b.cargo.get(0, 0) + refund
-                o["escrow"] -= take * o["price"]
-                o["qty"] -= take; tier[1] -= take; drift(rid, take); push_bot(b)
+        if not bots.get(o["bot_id"]):
+            orders.pop(oid, None); continue
+        if o["side"] == "bid":
+            match_bid(o)
         else:
-            for tier in npc_bid.get(rid, []):
-                if o["qty"] <= 0: break
-                bp, bq = tier
-                if bp < o["price"] or bq <= 0: continue
-                take = min(o["qty"], bq)
-                b.cargo[0] = b.cargo.get(0, 0) + take * bp
-                o["escrow_res"] -= take
-                o["qty"] -= take; tier[1] -= take; drift(rid, -take); push_bot(b)
-        if o["qty"] <= 0:
-            orders.pop(oid, None)
+            match_ask(o)
+        clean_order(oid)
 
 def player_holding_cap(pid):
     # cap = base + per_bot * (NON-factory bot count). Factory bots do NOT raise it.
@@ -731,7 +859,7 @@ def player_holdings(pid):
         if b.player_id == pid:
             total += sum(a for a in b.cargo.values() if a > 0)
     for o in orders.values():
-        if o.get("pid") == pid:
+        if o.get("player_id") == pid:
             total += o.get("escrow", 0) + o.get("escrow_res", 0)
     return total
 
@@ -770,6 +898,51 @@ async def h_ws(req):
             await asyncio.sleep(0.032)
         break
     return ws
+
+async def h_trades(req):
+    ws = web.WebSocketResponse()
+    await ws.prepare(req)
+    trade_sockets.add(ws)
+    try:
+        async for msg in ws:
+            if msg.type != WSMsgType.TEXT:
+                continue
+            d = json.loads(msg.data)
+            if d.get("game_id") != GAME_ID:
+                await ws.send_str(json.dumps({"error": "kInvalidGameId"}))
+                continue
+            await ws.send_str(json.dumps(market_snapshot()))
+            while not ws.closed:
+                await asyncio.sleep(0.032)
+            break
+    finally:
+        trade_sockets.discard(ws)
+    return ws
+
+async def broadcast_trade_snapshot():
+    text = json.dumps(market_snapshot())
+    for ws in list(trade_sockets):
+        if ws.closed:
+            trade_sockets.discard(ws); continue
+        try:
+            await ws.send_str(text)
+        except Exception:
+            trade_sockets.discard(ws)
+
+async def flush_trade_events():
+    if not trade_events:
+        return
+    events = list(trade_events)
+    trade_events.clear()
+    for ev in events:
+        text = json.dumps(ev)
+        for ws in list(trade_sockets):
+            if ws.closed:
+                trade_sockets.discard(ws); continue
+            try:
+                await ws.send_str(text)
+            except Exception:
+                trade_sockets.discard(ws)
 
 def start_game():
     global started, game_start_us, last_mm_refresh
@@ -834,6 +1007,7 @@ async def sim():
             last_mm_refresh = now
             regen_ladders()
             match_resting()
+            await broadcast_trade_snapshot()
         for b in list(bots.values()):
             j = b.job
             if not j or now < j["chk"]: continue
@@ -931,6 +1105,7 @@ async def sim():
                     p.ended = True
                     try: await p.ws.close()
                     except Exception: pass
+        await flush_trade_events()
 
 app = web.Application()
 app.router.add_get("/games", h_games)
@@ -950,6 +1125,7 @@ app.router.add_post("/sell", h_sell)
 app.router.add_post("/cancel_order", h_cancel)
 app.router.add_post("/restart_game", h_restart)
 app.router.add_get("/update", h_ws)
+app.router.add_get("/trades", h_trades)
 
 async def main():
     runner = web.AppRunner(app)
@@ -960,4 +1136,5 @@ async def main():
           f"(tax={'on' if TAX_ON else 'off'}/{TAX_BASIS}, mm={'on' if MM_ON else 'off'})")
     await sim()
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

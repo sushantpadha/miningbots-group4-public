@@ -293,7 +293,7 @@ After connecting, send a text frame containing:
 }
 ```
 
-**Trade event** — sent each time a fill occurs anywhere on the market:
+**Market event** — sent when public market activity occurs. Current servers publish order creation, order cancellation, and fills. Fill events look like:
 
 ```json
 {
@@ -310,5 +310,5 @@ The feed is public market data. It does not reveal which team owns any order.
 ### Usage notes
 
 - Track `fair_price` per resource to calibrate `limit_price` on your buy/sell requests.
-- Watch trade events to see which direction prices are drifting.
+- Watch fill events to see which direction prices are drifting.
 - Your factory bot's cargo on `/update` is the authoritative view of your own fills and holdings.
