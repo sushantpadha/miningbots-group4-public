@@ -129,6 +129,31 @@
   // factories scan to reveal the map in the early game.
   Intent PickRefineryGoal(BotId id, const BotState &state, World &world) {
     Nav nav = Bfs(state.position, world);
+    // parallel_assembly: this refinery is a full parallel ASSEMBLER. It buys its
+    // own rocket inputs with the granite local miners feed it, crafts Rocket
+    // Parts, and ships finished finals to the assembler (which holds the win) —
+    // spreading the otherwise-serial 2M-us final craft across the fleet.
+    if (params_.parallel_assembly) {
+      // 1. Ship finished Rocket Parts to the assembler the moment we hold one.
+      if (world.assembler_id != 0 && HeldIn(state.cargo, FinalGoodId()) > 0)
+        if (auto d = MakeDeliveringTo(id, state, world, nav, world.assembler_id,
+                                      world.factory_pos))
+          return *d;
+      // 2. Craft the highest-tier in-demand good we can (Rocket Part first).
+      if (auto rid = PickCargoCraftRecipe(world, state.cargo, state.energy)) {
+        IntentCrafting c;
+        c.recipe_id = *rid;
+        return c;
+      }
+      // 3. Buy our own rocket inputs with our granite.
+      if (auto t = MaybeTradeCargo(world, state.cargo))
+        return *t;
+      // 4. A craft is ready but for energy — bank it.
+      if (CargoCraftShouldBank(world, state.cargo, state.energy))
+        return IntentIdle{};
+      // 5. Otherwise fall through to stationing (get out among the miners so
+      //    they feed us granite) / idle-recharge.
+    }
     // 1. Ship a batch of intermediates (+ whatever else we hold) to the assembler.
     if (world.assembler_id != 0 &&
         IntermediateUnits(state.cargo) >= params_.refinery_ship_threshold)

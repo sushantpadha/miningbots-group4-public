@@ -24,6 +24,7 @@
 #include "base_client/bot.h"
 #include "base_types.h"
 #include "json/trade_config.h"
+#include "base_client/trade_breaker.h"
 #include "bot_intent.h"
 #include "json/job_status.h"
 #include "json/variant.h"
@@ -92,6 +93,15 @@ public:
     Nav factory_nav =
         world.factory_id != 0 ? BfsTwoPass(world.factory_pos, world) : Nav{};
     plan_ = BuildProductionPlan(world, targets_);
+    // Chain-started latch: true once the factory has ever held ANY crafted good
+    // (Steel..Rocket, ids 6-10). A healthy ramp trips this within ~200 ticks (it
+    // crafts Steel almost immediately); a spawn that NEVER trips it is hard-
+    // blocked on a missing raw. Used by HardBlockedRaw to force exploration only
+    // in that genuine stuck state (never during a normal ramp). Latch, not a
+    // live check, so a transient "0 intermediates held" mid-craft can't reset it.
+    if (!chain_started_ && world.factory_id != 0)
+      for (ResourceId g = 6; g <= 10; ++g)
+        if (world.FactoryHolding(g) > 0) { chain_started_ = true; break; }
     MaybeScaleHaulers(world);
     RampScaleMiners(world);
     // Monotonic: the phase only ever advances (Bootstrap → Expand → Converge),
@@ -262,6 +272,67 @@ private:
     }
   }
 
+  // Market holding cap = base + per_bot × (our NON-factory bot count). Factory
+  // bots do not raise it (per game.md). 0 if no trade_config (then uncapped).
+  int HoldingCap(const World &world) const {
+    int nonfactory = 0;
+    for (const auto &[bid, st] : world.our_bots)
+      if (st.variant != json::Variant::kFactoryBot)
+        ++nonfactory;
+    return trade_config_.market_holding_cap_base +
+           trade_config_.market_holding_cap_per_bot * nonfactory;
+  }
+
+  // Total holdings the tax sees: every resource unit across ALL our bots' cargo.
+  // (Escrow is ignored — irrelevant when not trading.)
+  int TotalHoldings(const World &world) const {
+    int total = 0;
+    for (const auto &[bid, st] : world.our_bots)
+      for (const auto &c : st.cargo)
+        if (c.amount > 0)
+          total += c.amount;
+    return total;
+  }
+
+  // True when holdings are deep enough over the cap that the regen tax is
+  // SERIOUSLY biting (spiral territory) — stop BULK stockpiling and let the
+  // factory craft the backlog down. Threshold is a MULTIPLE of the cap (not the
+  // cap itself): throttling exactly at the cap punished normal play (+41% — a
+  // well-paced spawn naturally sits near the cap while crafting keeps up), but a
+  // runaway spawn (resources close → over-mines → holdings 3× cap → regen ~0 →
+  // 0 rockets) needs catching. holding_throttle_factor sets where "runaway"
+  // begins (default 1.3× cap ≈ regen already cut to ~70%).
+  bool HoldingsAtCap(const World &world) const {
+    if (!params_.holding_aware)
+      return false;
+    int cap = HoldingCap(world);
+    return cap > 0 &&
+           TotalHoldings(world) >= (int)(cap * params_.holding_throttle_factor);
+  }
+
+  // The chain is HARD-BLOCKED when we have never crafted a single intermediate
+  // (chain_started_ false), are well past the ramp, and a raw the chain needs has
+  // NEVER been seen anywhere on the map. Mining commons can't help — the miners
+  // must EXPLORE to find the missing raw. Trigger is progress-based (chain never
+  // started), NOT holdings-based: a holdings trigger fired during normal ramp
+  // (commons spike transiently) and cost +40%, whereas a healthy ramp ALWAYS
+  // crafts Steel within ~200 ticks → chain_started_ trips → this never fires.
+  // Returns the blocking raw id, or -1.
+  ResourceId HardBlockedRaw(const World &world) const {
+    if (!params_.hard_block_explore || chain_started_ || world.factory_id == 0)
+      return -1;
+    if (world.update_seq() < kHardBlockSeq)
+      return -1; // give the ramp time to craft its first intermediate
+    for (ResourceId id : world.tracked_resources) {
+      if (world.ResourceTier(id) == 0)
+        continue; // crafted good, not a raw
+      if (plan_.NetDemand(id) > 0 && world.FactoryHolding(id) == 0 &&
+          world.KnownMass(id) == 0)
+        return id; // needed, none held, never seen anywhere → go find it
+    }
+    return -1;
+  }
+
   Intent PickMinerGoal(BotId id, const BotState &state, World &world,
                        Phase phase, const Nav &factory_nav) {
     Nav nav = BfsTwoPass(state.position, world); // one BFS per bot per tick (E3)
@@ -354,7 +425,57 @@ private:
       return !std::holds_alternative<IntentIdle>(i);
     };
 
+    // Balance-demand mining: top up the LOWEST-held raw that the chain still
+    // needs (NetDemand>0). Unlike stockpile() it is demand-gated (never over-
+    // mines past the chain's need) and unlike nearest-first it skips whatever is
+    // already piled up — so it feeds the depleted bulk raw (e.g. Copper) without
+    // adding to a granite/vibranium mountain.
+    auto try_mine_balance = [&]() -> Intent {
+      return TryMine(id, state, world, nav, pred_any, /*ignore_demand=*/false,
+                     /*balance=*/true);
+    };
+    // Holding-tax throttle: at/over the cap, every bot's energy regen is cut (zero
+    // at 400% over — a death spiral as over-mined raws pile up and crafting stalls).
+    // So STOP bulk stockpiling (ignore-demand nearest mining) — but keep feeding
+    // the chain just-in-time via balance-demand mining, which tops up only the
+    // most-depleted still-needed raw and skips the existing pile. Holdings stay
+    // near the cap, regen stays full, and the factory crafts the backlog down.
+    // (Delivery never changes total holdings — both bots are ours — so it's free.)
     std::vector<std::function<Intent()>> ladder;
+    // Hard-block recovery: chain never started + a needed raw never seen → stop
+    // mining useless commons, EXPLORE the frontier to find the blocker. Still
+    // delivers and grabs any reachable tier-2/scarce raw; scout() uses the
+    // unknown-biased BestScanCenter. Fires only in the genuine stuck state.
+    if (HardBlockedRaw(world) >= 0 && phase != Phase::Converge) {
+      ladder = {[&] { return deliver_if(1); },
+                [&] { return try_mine(pred_tier2); },
+                [&] { return try_mine(pred_scarce); },
+                [&] { return scout(); },
+                [&] { return dig(pred_scarce); },
+                [&] { return regroup(); }};
+      for (auto &step : ladder) {
+        Intent i = step();
+        if (non_idle(i))
+          return i;
+      }
+      return IntentIdle{};
+    }
+    if (HoldingsAtCap(world) && phase != Phase::Converge) {
+      ladder = {[&] { return deliver_if(1); },
+                [&] { return try_mine(pred_tier2); },
+                [&] { return try_mine(pred_scarce); },
+                [&] { return try_mine_balance(); },
+                [&] { return dig(pred_tier2); },
+                [&] { return dig(pred_scarce); },
+                [&] { return scout(); },
+                [&] { return regroup(); }};
+      for (auto &step : ladder) {
+        Intent i = step();
+        if (non_idle(i))
+          return i;
+      }
+      return IntentIdle{};
+    }
     if (phase == Phase::Bootstrap) {
       ladder = {[&] { return deliver_if(trip); },
                 [&] { return try_mine(pred_tier2); },
@@ -472,7 +593,15 @@ private:
     // 3. Only NOW consider relocating: there is nothing to build or craft this
     //    tick, and we keep energy near full so the move never starves the next
     //    craft (spending build/craft energy on moves was the "bad issue").
-    int e_floor = world.config().max_bot_energy * params_.relocate_energy_frac / 100;
+    int reloc_frac = params_.relocate_energy_frac;
+    // relocate_early: on a far-spawn map the whole field is distant; relocating
+    // the assembler toward it BEFORE the crunch (no Rocket Part yet) pays off on
+    // every later haul. Use a lower energy floor pre-crunch so the move can fire;
+    // once a Rocket Part exists we revert to the conservative 90% floor and the
+    // crunch freezes the factory in place.
+    if (params_.relocate_early && world.FactoryHolding(FinalGoodId()) == 0)
+      reloc_frac = std::min(reloc_frac, 50);
+    int e_floor = world.config().max_bot_energy * reloc_frac / 100;
     if ((int)state.energy >= e_floor) {
       if (auto dest = ShouldRelocateFactory(world, phase, factory_nav)) {
         MovementPlan route = BuildMovementPlan(factory_nav, *dest, world);
@@ -595,11 +724,23 @@ private:
   // up the chain just-in-time, kills the rare-raw stall, and spends granite so we
   // stay under the holding cap. Returns a buy IntentTrade, or nullopt.
   std::optional<Intent> MaybeTrade(const World &world) const {
+    return MaybeTradeCargo(world, world.factory_cargo);
+  }
+
+  // Buy chain inputs paying with the granite in `cargo` (the assembler's
+  // factory_cargo, or — in parallel_assembly — a refinery's own cargo). All the
+  // "have"/"granite" checks read `cargo`, so each factory buys its OWN kit.
+  std::optional<Intent>
+  MaybeTradeCargo(const World &world,
+                  const std::vector<json::ResourceChunk> &cargo) const {
     if (!params_.trading || trade_config_.market_initial_prices.empty())
       return std::nullopt;
+    if (TradeBreaker::Dead())
+      return std::nullopt; // market proved dead — stop trading, just mine/craft
+
     if (!world.IsRun2())
       return std::nullopt; // raws only matter once the chain is live
-    int granite = world.FactoryHolding(0);
+    int granite = HeldIn(cargo, 0);
     if (granite < 12)
       return std::nullopt; // no money to trade
     // MB_MARKET_PUMP exploit: buy the Rocket's DIRECT inputs (Circuit + Reactor
@@ -619,7 +760,7 @@ private:
           int need = plan_.NetDemand(rid);
           if (need <= 0)
             continue;
-          int have = world.FactoryHolding(rid);
+          int have = HeldIn(cargo, rid);
           if (have >= std::min(need, in.amount * 2))
             continue; // keep ~2 assemblies' worth buffered, no more
           int limit = std::min(trade_config_.market_price_max,
@@ -641,7 +782,11 @@ private:
     // (else the advanced miner supplies it).
     static const ResourceId kBuyOrder[] = {3, 5, 1, 2, 4}; // Unob,Si,Vib,Adam,Cu
     for (ResourceId rid : kBuyOrder) {
-      if (rid == 5 && !params_.buy_silicon)
+      // silicon_assist buys ONLY Silicon (the adv miner + plain miners cover the
+      // tier-1 raws far cheaper than the market would).
+      if (params_.silicon_assist && rid != 5)
+        continue;
+      if (rid == 5 && !params_.buy_silicon && !params_.silicon_assist)
         continue;
       int seed = trade_config_.SeedPrice(rid);
       if (seed <= 0)
@@ -649,7 +794,7 @@ private:
       int need = plan_.NetDemand(rid);
       if (need <= 0)
         continue; // chain doesn't need more of this
-      int have = world.FactoryHolding(rid);
+      int have = HeldIn(cargo, rid);
       int buffer = std::min(need, 5); // only buy when critically low
       if (have >= buffer)
         continue;
@@ -927,6 +1072,14 @@ private:
     for (const auto &tile : path) {
       if (!world.IsBlocked(tile) || !world.IsDiggable(tile))
         continue;
+      // Don't dig a tier-2 wall (e.g. Silicon) with a bot that can't mine tier-2:
+      // the server rejects it (kInvalidActionForThisBotVariant) and the bot
+      // re-stalls. Leave it; an advanced miner can clear it.
+      auto bchk = world.blockers.find(tile);
+      if (bchk != world.blockers.end() &&
+          world.ResourceTier(bchk->second.id) >= 2 &&
+          !world.CanMineTier2(state.variant))
+        continue;
       for (int k = 0; k < 4; ++k) {
         json::Position n{(Kilometer)(tile.x + dx[k]), (Kilometer)(tile.y + dy[k])};
         if (!world.InBounds(n.x, n.y) || world.IsBlocked(n))
@@ -1179,6 +1332,27 @@ private:
     return n;
   }
 
+  // Known resource-bearing tiles within Chebyshev `reach` of a candidate scan
+  // center — a proxy for local deposit density. Resources cluster, so unexplored
+  // ground NEXT TO a dense cluster is the likeliest place to find MORE. Biasing
+  // scans by this (combined with the unknown-tile term) targets cluster frontiers
+  // instead of the average position of scattered tiles (which can be empty space
+  // between separate clusters — the ScarceFrontier centroid flaw).
+  int ResourceDensity(json::Position center, const World &world, int reach) const {
+    int n = 0;
+    for (const auto &[pos, chunks] : world.resource_tiles) {
+      if (std::max(std::abs((int)pos.x - center.x),
+                   std::abs((int)pos.y - center.y)) > reach)
+        continue;
+      for (const auto &c : chunks)
+        if (c.amount > 0) {
+          ++n;
+          break;
+        }
+    }
+    return n;
+  }
+
   std::vector<int> AxisCenters(int extent, int radius) const {
     std::vector<int> centers;
     int stride = 2 * radius + 1;
@@ -1212,6 +1386,11 @@ private:
   std::unordered_map<BotId, json::Position> last_pos_;
   std::unordered_map<BotId, uint64_t> progress_seq_;
   static constexpr uint64_t kStallWindow = 16; // no-progress updates → force-unstick
+  bool chain_started_{false}; // factory has ever held a crafted good (Steel..Rocket)
+  // update_seq past which a still-unstarted chain (no intermediate ever crafted)
+  // is treated as hard-blocked → miners explore for the missing raw. Healthy ramps
+  // craft Steel by ~tick 200-400 and trip chain_started_ well before this.
+  static constexpr uint64_t kHardBlockSeq = 1200;
   Phase last_logged_phase_{Phase::Bootstrap};
   Phase phase_floor_{Phase::Bootstrap}; // monotonic: phase only advances
   int relocate_cd_{0};
