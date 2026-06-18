@@ -10,6 +10,11 @@ dump the leftover granite (it zeroes regen via holding tax) → craft 20 RP → 
 
 ---
 
+## ⚠️ Newer handoff
+Session 2 (2026-06-18) findings — FIRST_RP unblocked, reaches the RP sale, then
+freezes on a **16-bit (int16) holding ceiling of 32767**: see
+[HANDOFF-bigtrader-int16.md](HANDOFF-bigtrader-int16.md). Read that first.
+
 ## Current status (one line)
 Builds clean; mining + `/trades` book + escrow control all work. **FIRST_RP stall ROOT-
 CAUSED + fixed** (2026-06-18): `/trade_config` parsed with raw `glz::read_json`, which
