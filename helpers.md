@@ -56,3 +56,75 @@ means market is expensive versus this model; negative means cheap.
 - Rocket Part sell price is enormous if it fills.
 - Composite is the only intermediate priced slightly below model fair.
 - Silicon deserves extra manual premium: only advanced miners can mine tier 2.
+
+## Bot Architecture
+
+The bot is an event-driven controller. `client_main.cc` joins a game, opens the
+player websocket, turns every server update into local `Bot` actors, then calls
+`Strategy::OnUpdate`. Strategy keeps the learned world state and asks Commander
+to decide one small action per idle bot.
+
+```text
+server websocket
+      |
+      v
+client_main.cc
+      |
+      v
+Strategy::OnUpdate(update, bots)
+      |
+      +--> World::Ingest(update)
+      |
+      +--> Commander::Tick(world, bots)
+                 |
+                 +--> PickGoal(...)
+                 +--> ExecuteIntent(...)
+                          |
+                          v
+                    Bot HTTP action
+                    move/scan/mine/transfer/build
+```
+
+`client_main.cc` owns process setup: parse config, choose game, load map config,
+join player, subscribe websocket, and maintain the live `Bot` actor list. It
+does not choose strategy; it only feeds updates into Strategy.
+
+`Strategy` is the thin orchestrator. It has two fields: `World` and `Commander`.
+On each update it refreshes world state, runs commander once, and logs a compact
+snapshot.
+
+```text
+Strategy
+  World      = facts learned from server
+  Commander  = decisions and per-bot control state
+```
+
+`World` is source of truth. It stores our bots, visible enemy bots, factory
+cargo, resource tiles, known terrain, blocked cells, job updates, and quota
+remaining. It does no planning.
+
+`Commander` owns decisions. It computes mode (`Survey`, `Snowball`, `Harvest`),
+keeps reservations for mines/scans, skips busy bots, executes current intents,
+and assigns new intents to idle bots.
+
+```text
+busy bot -> leave alone
+idle bot -> keep intent if waiting
+idle bot with done/no intent -> PickGoal -> ExecuteIntent
+```
+
+`Intent` is the per-bot task. Examples: scout, move to mine, mine, deliver, build.
+The executor sends at most one HTTP action, records the returned job id, and
+returns `Issued`, `Waiting`, or `Done`.
+
+```text
+IntentScouting      -> move until scan range -> scan
+IntentMovingToMine  -> path to approach tile
+IntentMining        -> mine tile once
+IntentDelivering    -> move adjacent -> transfer
+IntentBuildingBot   -> build miner when affordable
+```
+
+`Pathing` is shared support. Commander uses BFS from bot/factory positions to
+pick reachable goals. Intent execution marks blocked cells when the server
+rejects a move, so later paths learn from failures.
