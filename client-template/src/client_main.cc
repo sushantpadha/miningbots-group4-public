@@ -34,6 +34,7 @@
 #include "json/update.h"
 #include "json/player_update.h"
 #include "json/variant.h"
+#include "market.h"
 #include "strategy.h"
 #include <cpr/cpr.h>
 #include <glaze/core/context.hpp>
@@ -419,9 +420,12 @@ int main(int argc, char ** argv) {
   {
     std::string tc_text = server_api.send_trade_config_request();
     if (!tc_text.empty() && tc_text.find("market_") != std::string::npos) {
-      auto parsed = glz::read_json<miningbots::json::TradeConfig>(tc_text);
-      if (parsed) trade_config = parsed.value();
-      SPDLOG_INFO("          trade_config loaded: {}", tc_text);
+      // Tolerate unknown server keys (e.g. market_price_ratio) — raw glz::read_json
+      // errors on them and silently leaves trade_config at its defaults
+      // (market_price_max=100), which clamps every BuyLimit below the live ask.
+      trade_config = ReadJson<miningbots::json::TradeConfig>(tc_text);
+      SPDLOG_INFO("          trade_config loaded (max={}): {}",
+                  trade_config.market_price_max, tc_text);
     } else {
       SPDLOG_INFO("          no /trade_config (Run 2 server) — trading disabled");
     }
@@ -438,7 +442,10 @@ int main(int argc, char ** argv) {
   std::string player_name=player_config.player_name;
   miningbots::client::Player player_obj(&server_api,game_id,player_key,player_name);
   player=&player_obj;
-  miningbots::client::Strategy strategy_obj(&server_api, map_config, trade_config);
+  // bigtrader: the market view is fed by the /trades ws (wired below). Built
+  // unconditionally but only populated when BIGTRADER opens the trades socket.
+  miningbots::client::Market market;
+  miningbots::client::Strategy strategy_obj(&server_api, map_config, trade_config, &market);
   strategy_ptr = &strategy_obj;
   auto player_id_1=player->player_id_;
   SPDLOG_INFO("          Received player_id: {} for {}", player_id_1,
@@ -447,7 +454,41 @@ int main(int argc, char ** argv) {
   printf("%p",player);
   // dont worry about this line. it creates the websocket connection. for some reason the connection can't be created in SubscribeWebSocket.
   DECLARE_PLAYER_CONNECTION(player_obj,server_api,websocket_message_callback);
-  
+
+  // bigtrader: open a SECOND websocket to /trades and feed the Market view.
+  // Gated on BIGTRADER so default runs don't open a needless socket. The
+  // subscribe payload is just {"game_id": <id>} (no player key — see ws_diag.py).
+  std::unique_ptr<miningbots::client::Connection> trades_ws;
+  static miningbots::client::Connection *trades_conn_ptr = nullptr;
+  if (std::getenv("BIGTRADER") != nullptr) {
+    std::string trades_sub = fmt::format("{{\"game_id\":{}}}", game_id);
+    // The server sends a greeting first, then we subscribe (see trade_ui.py /
+    // Market::Ingest). Replying off this thread via a short-delay detached
+    // thread mirrors the /update socket: a synchronous send from inside the ws
+    // callback re-enters a half-initialised transport and can crash.
+    ix::OnMessageCallback trades_cb =
+        ([&market, trades_sub](const ix::WebSocketMessagePtr &m) {
+          if (m->type != ix::WebSocketMessageType::Message)
+            return;
+          if (market.Ingest(m->str) && trades_conn_ptr != nullptr) {
+            std::thread([p = trades_conn_ptr, trades_sub]() {
+              std::this_thread::sleep_for(std::chrono::milliseconds(50));
+              p->sendWSText(trades_sub);
+            }).detach();
+          }
+        });
+    trades_ws = std::make_unique<miningbots::client::Connection>(
+        server_config.security, hostname, port, "trades", trades_cb);
+    trades_conn_ptr = trades_ws.get();
+    // Subscribe from the MAIN thread now that the socket is open and the pointer
+    // is set. The server's greeting fires the Message callback DURING the
+    // blocking ctor (before trades_conn_ptr exists), so the greeting-triggered
+    // subscribe in trades_cb misses the initial connect — this is the real send.
+    // (The callback still resubscribes on later reconnects.)
+    trades_ws->sendWSText(trades_sub);
+    SPDLOG_INFO("bigtrader: /trades ws subscribed ({})", trades_sub);
+  }
+
   // All the processing happens on the websocket callback thread; this main
   // thread just needs to stay alive. SLEEP rather than spin — a busy
   // `while(true){}` pins a whole CPU core at 100%, and with several clients
