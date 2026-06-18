@@ -1,7 +1,5 @@
 build
 build-dir
-build-asan
-sniffer
 .vscode
 .cache
 /.vscode
