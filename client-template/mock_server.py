@@ -146,6 +146,36 @@ TRADE_CFG = {
     "market_tax_max_pct": 400,
 }
 
+# ---------------- load GROUND-TRUTH config from the live server ----------------
+# config/live_map_config.json and config/live_trade_config.json are pulled
+# verbatim from trainers.tnkr.be (GET /map_config, /trade_config) so the mock's
+# recipes, build costs, seed prices and tax curve EXACTLY match Friday's server.
+# The built-in CFG/TRADE_CFG above are only a fallback if the files are absent.
+# (The live map is 100x100; override with MOCK_W/MOCK_H to iterate fast — only
+# the dimensions change, the resource layout is still generated locally.)
+_HERE = os.path.dirname(os.path.abspath(__file__))
+def _load_json(name):
+    for path in (os.path.join(_HERE, "config", name), os.path.join(_HERE, name)):
+        try:
+            with open(path) as fh:
+                return json.load(fh)
+        except Exception:
+            continue
+    return None
+_live = _load_json("live_map_config.json")
+if _live:
+    CFG.update(_live)
+    print("[mock] loaded live_map_config.json (real recipes/costs/map)")
+_livetc = _load_json("live_trade_config.json")
+if _livetc:
+    TRADE_CFG.update(_livetc)
+    SEED_PRICES = {p["id"]: p["price"] for p in TRADE_CFG.get("market_initial_prices", [])}
+    print("[mock] loaded live_trade_config.json (real seed prices/tax)")
+if os.environ.get("MOCK_W"): CFG["max_x"] = int(os.environ["MOCK_W"])
+if os.environ.get("MOCK_H"): CFG["max_y"] = int(os.environ["MOCK_H"])
+CFG["min_players_to_start_game"] = int(os.environ.get("MOCK_MIN_PLAYERS", "1"))
+VCFG = {v["variant"]: v for v in CFG["variant_configs"]}
+
 # Apply the wall-clock speedup. ONLY true duration fields (microseconds) are
 # divided — never per-interval rates (energy/amount per interval) or counts.
 # tick_interval (the reported cadence) is left intact; the sim-loop sleep is
@@ -196,34 +226,40 @@ grid = [[Tile(0) for _ in range(H)] for _ in range(W)]
 def near_spawn(x, y):
     return any(abs(x - sx) <= 2 and abs(y - sy) <= 2 for sx, sy in SPAWNS)
 
-def place(rid, tiles, lo, hi, terrain):
-    placed, tries = 0, 0
-    while placed < tiles and tries < tiles * 200:
+def place_mass(rid, target_mass, lo, hi, terrain):
+    """Scatter tiles of `rid` until cumulative mass >= target_mass. Mass-based so
+    the map is guaranteed to hold enough raw to actually CRAFT 20 rockets — a
+    tile-count map silently starved Silicon/Copper and capped every strategy at
+    ~14 (a map artifact, not a strategy result)."""
+    placed = 0
+    tries = 0
+    cap_tries = max(2000, int(target_mass / max(1, lo)) * 200)
+    while placed < target_mass and tries < cap_tries:
         tries += 1
         x, y = random.randrange(W), random.randrange(H)
         t = grid[x][y]
         if near_spawn(x, y) or t.res:
             continue
         t.terrain = terrain
-        t.res[rid] = random.randint(lo, hi)
+        amt = random.randint(lo, hi)
+        t.res[rid] = amt
+        placed += amt
         if rid != 0 and random.random() < 0.5:
             t.res[0] = random.randint(40, 150)  # granite mixed in (free money)
-        placed += 1
 
-if DENSITY == "sparse":
-    place(1, 9, 60, 160, 1)    # Vibranium
-    place(2, 5, 30, 60, 2)     # Adamantite
-    place(3, 4, 15, 40, 2)     # Unobtanium
-    place(4, 6, 40, 90, 1)     # Copper
-    place(5, 3, 20, 50, 2)     # Silicon (tier 2)
-    place(0, 40, 60, 220, 1)   # granite walls
-else:
-    place(1, 22, 80, 200, 1)   # Vibranium
-    place(2, 9, 40, 90, 2)     # Adamantite
-    place(3, 6, 25, 60, 2)     # Unobtanium
-    place(4, 12, 60, 140, 1)   # Copper
-    place(5, 6, 30, 70, 2)     # Silicon (tier 2)
-    place(0, 24, 60, 220, 1)   # granite walls
+# Mass needed to CRAFT 20 rockets (real recipes): Granite~540 Adam~200 Copper~800
+# Vib~300 Unob~80 Silicon~400. Provision a buffer over that so mining alone can
+# win — and SCALE by player count, since all players share ONE resource pool (a
+# 4-player arena on a 1-player map starves everyone to 0 rockets — a contention
+# artifact, not a strategy result).
+MASS = (1.25 if DENSITY == "sparse" else 1.7) * max(1, CFG["min_players_to_start_game"])
+place_mass(1, int(300 * MASS), 80, 200, 1)   # Vibranium
+place_mass(2, int(200 * MASS), 40, 90,  2)   # Adamantite
+place_mass(3, int(80  * MASS), 25, 60,  2)   # Unobtanium
+place_mass(4, int(800 * MASS), 60, 140, 1)   # Copper   (biggest sink: 10/Steel)
+_si_mass = int(os.environ.get("MOCK_SI_MASS", str(int(400 * MASS))))
+place_mass(5, _si_mass, 30, 70,  2)          # Silicon  (tier 2: 10/Circuit+10/Reactor)
+place_mass(0, int(900 * MASS), 60, 220, 1)   # Granite walls (money + Steel/Circuit)
 
 for _ in range(18):
     cx, cy = random.randrange(W), random.randrange(H)
@@ -680,32 +716,40 @@ def match_resting():
         if o["qty"] <= 0:
             orders.pop(oid, None)
 
-def apply_holding_tax():
-    """Each refresh, a factory holding more than its cap pays an ENERGY tax that
-    scales with how far over cap it sits (market_tax_step_pct steps), capped at
-    market_tax_max_pct. Discourages hoarding granite/goods in one bot."""
-    if not TAX_ON: return
-    base = TRADE_CFG["market_holding_cap_base"]
-    per = TRADE_CFG["market_holding_cap_per_bot"]
-    step_pct = TRADE_CFG["market_tax_step_pct"]
-    e_per = TRADE_CFG["market_tax_energy_per_step"]
-    max_steps = TRADE_CFG["market_tax_max_pct"] // step_pct
-    for p in players.values():
-        nbots = sum(1 for x in bots.values() if x.player_id == p.id)
-        cap = base + per * nbots
-        for b in bots.values():
-            if b.player_id != p.id or b.variant != "kFactoryBot": continue
-            if TAX_BASIS == "granite":
-                held = b.cargo.get(0, 0)
-            else:
-                held = sum(a for a in b.cargo.values() if a > 0)
-            if held <= cap: continue
-            over_pct = (held - cap) * 100 // cap
-            steps = min(over_pct // step_pct, max_steps)
-            tax = steps * e_per
-            if tax > 0 and b.energy > 0:
-                b.energy = max(0, b.energy - tax)
-                push_bot(b)
+def player_holding_cap(pid):
+    # cap = base + per_bot * (NON-factory bot count). Factory bots do NOT raise it.
+    nbots = sum(1 for x in bots.values()
+                if x.player_id == pid and x.variant != "kFactoryBot")
+    return TRADE_CFG["market_holding_cap_base"] + TRADE_CFG["market_holding_cap_per_bot"] * nbots
+
+def player_holdings(pid):
+    # Total holdings = ALL resources (incl. granite id 0) across ALL the player's
+    # bots, PLUS resources escrowed in this player's resting orders (buy escrows
+    # granite, sell escrows the goods).
+    total = 0
+    for b in bots.values():
+        if b.player_id == pid:
+            total += sum(a for a in b.cargo.values() if a > 0)
+    for o in orders.values():
+        if o.get("pid") == pid:
+            total += o.get("escrow", 0) + o.get("escrow_res", 0)
+    return total
+
+def player_regen(pid):
+    # Effective energy regen PER INTERVAL for every one of this player's bots.
+    # For each market_tax_step_pct over the holding cap, lose market_tax_energy_
+    # per_step of regen, down to ZERO at market_tax_max_pct over cap.
+    full = CFG["energy_recharge_per_interval"]
+    if not TAX_ON:
+        return full
+    cap = player_holding_cap(pid)
+    held = player_holdings(pid)
+    if held <= cap or cap <= 0:
+        return full
+    over_pct = (held - cap) * 100 // cap
+    steps = min(over_pct // TRADE_CFG["market_tax_step_pct"],
+                TRADE_CFG["market_tax_max_pct"] // TRADE_CFG["market_tax_step_pct"])
+    return max(0, full - steps * TRADE_CFG["market_tax_energy_per_step"])
 
 # ---------------- websocket ----------------
 async def h_ws(req):
@@ -778,18 +822,18 @@ async def sim():
         if not started: continue
         if now - last_recharge >= CFG["energy_recharge_interval"]:
             last_recharge = now
+            regen_by_player = {pid: player_regen(pid) for pid in players}
             for b in bots.values():
-                if b.energy < CFG["max_bot_energy"]:
-                    b.energy = min(CFG["max_bot_energy"],
-                                   b.energy + CFG["energy_recharge_per_interval"])
+                gain = regen_by_player.get(b.player_id, CFG["energy_recharge_per_interval"])
+                if gain > 0 and b.energy < CFG["max_bot_energy"]:
+                    b.energy = min(CFG["max_bot_energy"], b.energy + gain)
                     push_bot(b)
-        # market refresh + holding tax
+        # market refresh (holding tax is applied continuously via player_regen)
         if (now - game_start_us >= TRADE_CFG["market_maker_start_delay"] and
                 now - last_mm_refresh >= TRADE_CFG["market_refresh_interval"]):
             last_mm_refresh = now
             regen_ladders()
             match_resting()
-            apply_holding_tax()
         for b in list(bots.values()):
             j = b.job
             if not j or now < j["chk"]: continue

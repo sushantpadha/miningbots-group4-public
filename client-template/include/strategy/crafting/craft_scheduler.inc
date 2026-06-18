@@ -42,6 +42,43 @@
     return true;
   }
 
+  // Would crafting r leave the PENDING BUILD's bill intact? The rocket-demand
+  // craft path (PickCraftRecipe) is driven by NetDemand, which folds in the
+  // not-yet-built fleet (e.g. the Advanced Miner's 10 Steel + 10 Composite). But
+  // crafting Composite CONSUMES Steel (2 each). On a Copper-tight spawn (Steel is
+  // slow — 10 Copper/Steel) every scrap of Steel gets drained into Composite and
+  // the 10 Steel the build needs HELD AT ONCE never accumulates, so the Advanced
+  // Miner never builds → no Silicon → 0 rockets (a real self-play loss: factory
+  // ended with 30 Composite, 7 Steel, adv-miner builds=0). Reserve each build
+  // component's required amount before crafting a recipe that eats it. Inert once
+  // the fleet is built (PendingBuildTarget == nullopt → always true), which is
+  // early in any healthy game.
+  bool RespectsBuildReserve(const World &world, const json::CraftRecipe &r) const {
+    if (!params_.build_reserve)
+      return true;
+    auto v = PendingBuildTarget(world);
+    if (!v)
+      return true; // fleet complete — nothing to reserve for
+    const auto &cost = config_.BuildCost(*v);
+    for (const auto &in : r.inputs) {
+      // Only reserve CRAFTED feedstock (e.g. Steel). Raw build components (e.g. a
+      // MiningBot's 50 Vibranium) are mined continuously — reserving them would
+      // stall the rocket chain (Circuit/Composite also eat Vib). The trap is
+      // specifically a crafted intermediate being drained faster than it banks.
+      if (RecipeIdFor(in.id) < 0)
+        continue;
+      for (const auto &c : cost) {
+        if (c.id != in.id)
+          continue;
+        // The recipe's own output may be a build component too (e.g. Composite);
+        // that's fine — we're topping it up. Only guard INPUTS it consumes.
+        if (world.FactoryHolding(in.id) - in.amount < c.amount)
+          return false;
+      }
+    }
+    return true;
+  }
+
   // The recipe to craft NOW: the highest-tier in-demand product whose inputs are
   // already on hand and that we can pay for. Walking consumer-first pulls Steel
   // through into Composite/Rocket instead of stockpiling it. A recipe whose
@@ -60,6 +97,8 @@
         continue; // craft a lower tier first to produce these inputs
       if (!RespectsFinalReserve(world, r))
         continue; // don't cannibalise the Rocket Part's reserve (e.g. Steel)
+      if (!RespectsBuildReserve(world, r))
+        continue; // don't drain a pending build's components (e.g. Steel→Composite)
       return energy >= r.craft_energy ? std::optional<int>(recipe_id)
                                       : std::nullopt; // else: bank energy
     }
@@ -80,6 +119,8 @@
       if (!FactoryHasInputs(world, r))
         continue;
       if (!RespectsFinalReserve(world, r))
+        continue;
+      if (!RespectsBuildReserve(world, r))
         continue;
       return energy < r.craft_energy; // top ready recipe blocked only on energy
     }

@@ -34,6 +34,14 @@ fi
 # froze after 25-49 buys — see docs/strategies.md). Force trading OFF here so a
 # stray shell env var (MB_BUY_SILICON=1 etc.) can't sabotage the match.
 export MB_TRADE=0 MB_BUY_SILICON=0 MB_BUY_INTERMEDIATES=0 MB_MARKET_PUMP=0 MB_PARALLEL_ASM=0
+# scout_buff / relocate_early: mock A/B (2026-06-18) showed both are safe no-ops
+# — scout never gets surplus Steel to fire, and the factory's existing demand-
+# centroid relocation already closes the haul (k20 flat 30x30 -> 60x60-far). Off.
+export MB_SCOUT_BUFF=0 MB_RELOCATE_EARLY=0
+# holding_aware / silicon_assist: mock A/B on REAL recipes+prices+tax (2026-06-18)
+# — holding-aware throttle is +41% slower on a winnable map; buying Silicon never
+# beats the advanced miner (market too slow, trips the holding tax). Both off.
+export MB_HOLDING_AWARE=0 MB_SI_ASSIST=0
 
 # Write a comp-specific server config (keeps the test config on its own port).
 SC=config/server_config_comp.json

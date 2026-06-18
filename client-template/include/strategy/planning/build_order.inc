@@ -53,6 +53,14 @@
         steps.push_back({json::Variant::kMiningBot,
                          start_basic_miners_ + ramp_help_miners_, false});
       steps.push_back({json::Variant::kAdvancedMinerBot, 1, false});
+      // scout_buff: ONE scout right after the adv miner, but only when Steel is
+      // genuinely surplus (≥ scout_steel_surplus) so its 4-Steel cost never robs
+      // the rocket chain. Parks on the mining cluster to buff the feeders and
+      // drains the Steel pile that would otherwise risk the holding cap.
+      if (params_.scout_buff &&
+          world.CountVariant(json::Variant::kAdvancedMinerBot) >= 1 &&
+          world.FactoryHolding(6) >= params_.scout_steel_surplus)
+        steps.push_back({json::Variant::kScoutBot, 1, false});
       steps.push_back({json::Variant::kMiningBot, targets_.basic_miners, false});
       steps.push_back(
           {json::Variant::kAdvancedMinerBot, targets_.advanced_miners, false});
