@@ -2,7 +2,7 @@
 
 Audience: mixed non-technical judges + technical panel.  
 Format: 20 min presentation + 10 min Q&A.  
-Tone: academic and clear; trading/meme analogies explain the idea, not replace the technical story.
+Tone: professional, chill, and clear; trading/meme analogies explain the idea, not replace the technical story.
 
 ## Instructions For Claude / Slide Generator
 
@@ -18,7 +18,10 @@ Output goal:
 
 Style:
 
-- Academic, polished, and confident.
+- Professional, polished, and relaxed.
+- Light background, simple template, strong contrast.
+- Clean academic/technical look, not corporate-dark or startup-neon.
+- Use a restrained palette: dark text, light canvas, one strong accent color, one secondary accent.
 - Clear enough for non-technical leaders; accurate enough for technical judges.
 - Serious presentation with a few light jokes. Do not make it goofy.
 - Trading analogies are explanatory aids, not the whole identity of the talk.
@@ -28,6 +31,8 @@ Slide density:
 
 - Each slide should have a strong title, one main visual, and at most 2-4 short pointer bullets.
 - Prefer diagrams, equations, timelines, charts, and simple icon flows over paragraphs.
+- Use simple but strong visuals: large equation, phase pipeline, timeline, bar chart, or one clean screenshot.
+- Avoid decorative clutter, dense tables, tiny labels, and full paragraphs.
 - Put detailed explanation in speaker notes, not on-slide text.
 - One core idea per slide.
 - If a slide has a calculation or graph, use fewer bullets.
@@ -102,67 +107,62 @@ Target: 15 slides. ~75 seconds each, with 1-2 minutes buffer.
 
 3. **The Straight-Line Plan**
    - Normal answer: mine resources, craft intermediates, make Rocket Parts.
-   - Our baseline optimized this path with lean fleet/pathing/task allocation.
-   - Result: useful benchmark, but still around ~220s and bounded by mining physics.
+   - We used it as the benchmark.
+   - It was bounded by mining physics.
 
 4. **Where The Rules Created Opportunity**
-   - Constraints: energy, async jobs, market opens at ~30s, holding tax, scarce spawns, path blocking.
-   - Opportunities: market maker ladder, dense rare resources, direct intermediates.
-   - Key lesson: once market exists, "best miner" may not be best strategy.
+   - Key constraints: energy, one-job-at-a-time bots, holding cap, one-factory win.
+   - Key opportunity: market opens at ~30s.
+   - Once market exists, "best miner" may not be best strategy.
 
-5. **Alpha: The Rocket Part Mispricing**
-   - 1 Rocket Part inputs cost ~990 Granite-equivalent.
-   - Rocket Part market seed price ~600K Granite.
-   - First Rocket Part = capital raise, not progress bar.
+5. **Alpha: Rocket Part ETF**
+   - Funny/meme transition slide.
+   - Title idea: "We discovered the Rocket Part ETF was mispriced."
+   - Minimal text: "Basket cheap. ETF expensive."
 
 6. **Calculation Slide: Why The Arbitrage Dominates**
    - Show component-cost estimate versus Rocket Part market price.
    - Use simple math: ~990 Granite-equivalent in, ~600K Granite out.
    - Point: this gap is too large for normal mining optimization to catch.
 
-7. **Strategy Part 1: Raise First Capital**
-   - Mine 990 Granite-equivalent by market open.
-   - Prefer dense rare raws when market value per rarity/energy beats Granite.
-   - Reposition factory early because factory energy is otherwise idle.
+7. **Phase 1: Set Up And Raise Capital**
+   - Mine toward ~990 Granite-equivalent.
+   - Add 1-2 mining bots if resources allow.
+   - Reposition factory closer to useful raw clusters.
 
-8. **Strategy Part 2: Rocket Part IPO**
-   - Buy Steel, Composite, Circuit, Reactor Core.
-   - Craft 1 Rocket Part.
-   - Sell it into market.
-   - Pun line: "Our first Rocket Part was not product; it was IPO."
+8. **Phase 2: Get Ready For The Trade**
+   - Move factory toward a far/safe corner.
+   - Prepare first Rocket Part input purchase/craft.
+   - Set up scouts/disruptors to reduce steal/disruption risk.
 
-9. **Strategy Part 3: Buy The Win In One Factory**
-    - Use ~600K Granite to buy intermediates for 30 Rocket Parts.
-    - Fill visible book, then place aggressive bids into market maker ladder.
-    - Build non-factory bots for holding capacity.
+9. **Phase 3: Execute The Trade**
+    - Craft/sell first Rocket Part for ~600K Granite.
+    - Sweep asks and post aggressive bids for final intermediates.
     - Craft and hold final Rocket Parts in one factory, because cargo does not pool.
 
-10. **Red Team: What Could Break Us**
-    - Trades fail or fill too slowly.
-    - Resource-scarce spawn delays first capital.
-    - Holding tax cuts energy regeneration.
-    - Path blocking and async job state cause bad actions.
-    - Enemy/disruptor threat: reposition and scout perimeter.
+10. **Exploits And Counters**
+    - Three visual tiles only:
+      - Stopwatch/race: "Can someone trade before us?"
+      - Radar/shield: "Can someone steal or disrupt endgame?"
+      - Order book/filter: "Can someone fill our big bid cheaply?"
 
-11. **Quiz Time: Which Of These Are Player Keys?**
-    - Show several key-looking values on screen.
-    - Ask audience to guess which are real player keys.
+11. **When It Comes To Exploits... Quiz Time**
+    - Title asks: "Which of these are player keys?"
+    - Show only key-looking values.
     - Reveal: all of them.
-    - Keep names blurred and keys redacted enough that no usable credential is exposed.
-    - Point: red-team thinking includes the game infrastructure, not just bot strategy.
 
 12. **How We Designed The Bot**
-    - Start with minimal baseline mining bot.
-    - Build pre-trade simulator to understand non-trading game economics.
-    - Add metrics/logging to expose bottlenecks.
-    - Keep baseline intact while experimenting with trade strategy.
-    - Use live config/docs to avoid stale assumptions.
-    - Move from "general miner" to phase-based strategy: capital mining, Rocket flip, Granite dump, final craft.
+    - Four simple visual tiles:
+      - Calculator: meta-analysis + economic simulator.
+      - Gauge/chart: metric printing.
+      - Branches: parallel exploration + shared learnings.
+      - Live document: docs refreshed from live configs.
+      - Lab sliders: experiments to tune parameters.
 
 13. **Experiments: What We Tried**
-    - Simulator and metric scripts tested fleet size, factory count, pathing, and task allocation.
-    - Experiments killed weak ideas and supported the final bot design.
-    - Keep this as process proof, not a data dump.
+    - Short experiment cards.
+    - Card 1: blackboard/guild architecture; flexible but too slow for short games.
+    - Card 2: fleet/build-parameter sweeps; measured before adopting.
 
 14. **Metric Graph: What Changed**
     - Show before/after: ~220s baseline vs ~90s live trade strategy.
@@ -180,9 +180,7 @@ Target: 15 slides. ~75 seconds each, with 1-2 minutes buffer.
 
 Dense talking points:
 
-- This looked like a mining race.
-- We found the faster path in the market.
-- Core idea: mine enough to create one Rocket Part, sell it, buy the rest.
+- This looked like mining; the winning edge was market structure.
 - Team Resurrection built around that thesis, then tested where it broke.
 - Show the whole talk arc in one line: Game -> Mining ceiling -> Market alpha -> Bot strategy -> Tests and takeaways.
 
@@ -195,21 +193,14 @@ Speaker notes:
 Dense talking points:
 
 - You control autonomous bots on a hidden 100x100 grid.
-- Bots mine resources, move, transfer cargo, build bots, craft items, and trade.
-- Factory bots craft and trade.
-- Miners collect raw resources.
-- Scouts reveal map; all non-factory bots increase holding capacity.
-- Resources convert through recipes into Rocket Parts.
-- Granite acts like cash.
-- Market lets factories buy/sell non-Granite resources.
-- Energy is spent on actions; bad actions waste tempo.
-- Jobs are asynchronous: action accepted now, result arrives later.
-- Win target: one factory holds 20 Rocket Parts as fast as possible.
-- Structure reminder: understand rules, find bottleneck, exploit market, validate with experiments.
+- Miners collect resources; factories craft, build, and trade.
+- Granite acts like cash; the market trades non-Granite resources.
+- Energy and async jobs make sequencing matter.
+- Win target: one factory holds 20 Rocket Parts.
 
 Speaker notes:
 
-> The minimum context is this: bots gather resources, factories convert resources into higher-level items, and the market lets us buy or sell resources. Granite is the cash unit. The final target is Rocket Parts. Because actions take time and consume energy, the game rewards good sequencing, not just good recipes.
+> The minimum context is this: bots gather resources, factories convert resources into higher-level items, and the market lets us buy or sell resources. Granite is the cash unit. The final target is one factory holding 20 Rocket Parts. Because actions take time and consume energy, the game rewards sequencing, not just recipes.
 
 Meme placement:
 
@@ -220,11 +211,9 @@ Meme placement:
 Dense talking points:
 
 - The obvious strategy is to mine raw resources, craft intermediates, then craft Rocket Parts.
-- We built this seriously first, not as a strawman.
-- Baseline stayed lean: starting miners plus 1 advanced miner for Silicon.
-- We optimized pathing and task allocation to start constrained resources quickly.
-- Expected solo runtime: ~220s.
-- Takeaway: good mining still had a hard ceiling.
+- We built a serious lean baseline to understand normal play.
+- Expected solo runtime was about ~220s.
+- Takeaway: even good mining was bounded by movement, energy, cargo, and crafting time.
 
 Speaker notes:
 
@@ -234,170 +223,189 @@ Speaker notes:
 
 Dense talking points:
 
-- Main practical constraint: energy.
-- Hidden map gets resolved quickly enough.
-- Async jobs are manageable if state tracking is correct.
-- Market/tax can be managed, but timing matters.
-- Adversary impact is limited, but not ignored.
+- Energy is the main practical constraint.
+- Bots can only run one job at a time.
 - Market maker starts around 30 seconds and refreshes every 10 seconds.
 - Holding cap: base 200, +150 per non-factory bot.
-- Holding tax: every 20% over cap reduces energy regen by 20.
-- Factories do not increase holding cap.
 - Final cargo does not pool across factories; the win needs one factory holding all 20 Rocket Parts.
 
 Speaker notes:
 
-> This is where the game stopped being just a mining problem. Energy and async jobs define execution discipline, but the market creates a different path. Once we saw market maker timing, holding cap, and the fact that one factory must hold the final parts, we could design around the actual incentives.
+> This is where the game stopped being just a mining problem. Energy and job rules define execution discipline, but the market creates a different path. Once we saw market maker timing, holding cap, and the one-factory win condition, we could design around the actual incentives.
 
-## Slide 5: Alpha
+## Slide 5: Alpha - Rocket Part ETF
 
 Dense talking points:
 
-- One Rocket Part input cost estimate: ~990 Granite-equivalent.
-- Rocket Part market seed price: ~600K Granite.
-- Price gap is massive enough to dominate all smaller optimizations.
-- First Rocket Part becomes seed capital.
-- We buy direct intermediates for 30 Rocket Parts for redundancy.
-- Live result target/observed: ~90s path versus ~220s baseline expectation.
+- Meme / transition slide.
+- Title option: "The Rocket Part ETF Was Mispriced."
+- One-line subtitle: "Basket cheap. ETF expensive."
+- Let slide 6 carry the math.
 
 Speaker notes:
 
-> This was the moment the strategy changed. A Rocket Part is built from components, but its market price was disconnected from component cost. That is the same intuition as ETF arbitrage: if the basket is cheap and the instrument is expensive, create the instrument and sell it.
+> This is the reveal. A Rocket Part is built from a basket of components, but the market priced the final item far above the basket. That is the ETF arbitrage analogy: if the basket is cheap and the instrument is expensive, create the instrument and sell it. The next slide shows the numbers.
 
 ## Slide 6: Calculation Slide
 
 Dense talking points:
 
-- Show the arbitrage as a simple equation.
-- Approximate input cost for 1 Rocket Part: ~990 Granite-equivalent.
-- Rocket Part market seed price: ~600K Granite.
-- Spread is hundreds of times larger than the input cost.
-- Therefore the best "mining" improvement is to stop mining after enough capital and trade.
+- Show the arbitrage as a simple flow of thought, not a spreadsheet.
+- Different raws feed into a "Granite-equivalent capital" cell.
+- Dense raws matter because their market value per mining effort beats plain Granite.
+- First Rocket Part input basket:
+  - market input basket: about 900 Granite at seed prices
+  - operational target/safety number: about 990 Granite
+  - helper fair value: about 699 Granite-equivalent by energy model
+- Rocket Part market seed price: about 600K Granite.
+- Sale proceeds can buy the full final kit many times over; after this, execution risk dominates capital cost.
 
 Suggested visual:
 
 ```text
-~990 Granite-equivalent
-  -> buy/craft 1 Rocket Part
-  -> sell around 600K Granite
-  -> buy final Rocket Part inputs
+Granite / Vibranium / Adamantite / Unobtanium / Silicon
+       adjusted fair value vs market value
+                    |
+                    v
+        ~990 Granite-equivalent capital
+                    |
+                    v
+  1 Rocket Part input basket
+  (~900 market, ~990 target, ~699 fair)
+                    |
+                    v
+           1 Rocket Part
+                    |
+                    v
+             ~600K Granite
+                    |
+                    v
+  final kit inputs for 20+ Rocket Parts
+  (40-RP buffer cost is tiny versus 600K;
+   MM/execution can consume much more due ladder/dump pricing)
 ```
 
 Speaker notes:
 
-> This slide should be the cleanest proof of the strategy. The numbers are intentionally simple. If one Rocket Part costs roughly one thousand Granite-equivalent to assemble and sells around six hundred thousand, then the first Rocket Part is not an item, it is leverage.
+> This slide should be the cleanest proof of the strategy. The numbers are intentionally simple. The direct input basket is roughly a thousand Granite operationally, while the Rocket Part market price is around six hundred thousand. The exact fair-price model lives in helpers.md; the presentation point is that the first Rocket Part is not an item, it is leverage. For the final kit, separate theoretical input value from execution cost: the market maker ladder and our dump strategy can spend far more than the theoretical basket cost, but the sale proceeds are so large that capital is no longer the bottleneck.
 
-## Slide 7: Strategy 1 - Raise Capital
+## Slide 7: Phase 1 - Set Up And Raise Capital
 
 Dense talking points:
 
-- Goal: reach ~990 Granite-equivalent before market open.
-- Mine Granite or better: rare raw resources can be denser stores of value.
-- Vibranium and other scarce raws can beat Granite because market value per rarity/effort is high.
-- Silicon is gated by advanced miners, so we prefer trading for Silicon-linked intermediates.
-- Factory repositions early to support capital mining because factory energy is otherwise underused.
+- Target: reach ~990 Granite-equivalent by market open.
+- Mine dense raws, not just Granite.
+- Build 1-2 extra mining bots if resources allow.
+- Reposition factory closer to high-value raw clusters.
+
+Suggested visual:
+
+```text
+known nearby raws
+   -> score by Granite-equivalent per effort
+   -> mine/deliver + add miners if cheap
+   -> factory shifts closer
+   -> ~990 GE
+   -> market opens
+```
 
 Speaker notes:
 
-> We are not mining every resource equally. We score resources by how quickly they convert into useful purchasing power. Dense rare resources are like carrying higher denomination bills: same cargo/time budget, more market value.
+> The first phase is capital formation. We are not mining every resource equally; we are mining whatever becomes useful purchasing power fastest. If we can cheaply add miners, we do; if factory movement saves delivery time, we use it. The goal is to hit the first trade threshold quickly.
 
-Optional detail if asked:
+Speaker backup:
 
 - We scored resources by how quickly they became useful purchasing power, not by raw quantity mined.
 
-## Slide 8: Strategy 2 - Rocket Part IPO
+## Slide 8: Phase 2 - Get Ready For The Trade
 
 Dense talking points:
 
-- Buy direct intermediates: Steel, Composite, Circuit, Reactor Core.
-- Craft the first Rocket Part.
-- Sell it around the 600K Granite market price.
-- This is the transition from mining economy to market economy.
-- Pun: first Rocket Part = IPO / liquidity event.
+- Move factory toward a far/safe corner before the big trade.
+- Prepare the one-Rocket-Part input purchase and craft path.
+- Place scouts/disruptors around the factory to reduce steal/disruption risk.
+
+Suggested visual:
+
+```text
+~990 GE ready
+  -> factory moves to safer corner
+  -> scouts/disruptors form perimeter
+  -> first Rocket Part inputs ready
+```
 
 Speaker notes:
 
-> The first Rocket Part is not treated as 5% progress toward the target. It is treated as a liquidity event. After it sells, the bot stops being capital constrained and becomes execution constrained.
+> The second phase is preparation. The trade creates a short window where we become valuable and vulnerable, so we do not only prepare inputs; we prepare position. The factory moves away from obvious conflict, and scouts/disruptors reduce the risk of someone interfering at the worst moment.
 
-## Slide 9: Strategy 3 - Buy The Win In One Factory
+## Slide 9: Phase 3 - Execute The Trade
 
 Dense talking points:
 
-- Use sale proceeds to buy direct intermediates for 20+ Rocket Parts.
-- We target 30 Rocket Parts worth of inputs to absorb misses and redundancy.
-- Fill visible book first.
-- Then post aggressive bids so the market maker ladder fills us.
-- Build 1-2 miners before trade.
-- Later build 2 scouts and 1 more miner.
-- Craft final Rocket Parts in one factory, because cargo across factories does not pool.
-- Reposition to farthest/safest corner before mega trade.
+- Craft and sell the first Rocket Part around the 600K Granite market price.
+- Use proceeds to buy final intermediates: clear asks, then post aggressive bids.
+- Craft and hold final Rocket Parts in one factory; cargo does not pool.
+
+Suggested visual:
+
+```text
+1 Rocket Part
+  -> sell around ~600K Granite
+  -> sweep asks + maker bids
+  -> final input kit (+ buffer)
+  -> one factory crafts/holds 20 Rocket Parts
+```
 
 Speaker notes:
 
 > This is where many strategies die: getting rich is not the same as winning. The bot has to convert Granite into exactly the right materials quickly, avoid holding-tax damage, and craft inside the one factory that can satisfy the win condition.
 
-## Slide 10: Red Team
+## Slide 10: Exploits And Counters
 
 Dense talking points:
 
-- Trade failure: fallback to mining/crafting mode.
-- Slow fills: became a serious bottleneck.
-- Resource-scarce spawn: can delay first trade by decisive seconds.
-- Holding tax: mitigated with non-factory capacity bots and dumping excess Granite.
-- Path blocking: caused early failures, then improved.
-- Enemy disruption: low observed impact, but planned for with scouts and relocation.
-- Disruptor-specific testing was limited, but the strategy still reduced exposure with scouting and repositioning.
+- Use 3 tiles. Each tile gets one icon/visual and one line.
+- Stopwatch/race visual: "Can someone trade before us?"
+- Radar/shield visual: "Can someone steal or disrupt endgame?"
+- Order book/filter visual: "Can someone fill our big bid cheaply?"
+- Speaker note: negative Granite / int16 cap bug showed the server could not represent the full windfall cleanly.
 
 Speaker notes:
 
-> Red-teaming meant asking how our own strategy fails. The arbitrage is huge, but execution still matters. Most failure modes came from timing: getting first capital too late, fills arriving too slowly, or cargo/tax interactions draining energy.
+> Presenter explains the counters verbally. For the race: phase 1 is optimized close to theoretical maximum and dense-raw mining helps even with bad spawns. For endgame defense: scouts scan around the factory and disruptors threaten chain reactions. For market defense: we sweep visible asks before posting the high bid so others cannot cheaply fill against us.
+> Also mention if useful: the Rocket Part sale exposed a negative Granite / 16-bit holding ceiling bug. The lesson was to design around reachable, spendable Granite and not assume the UI/displayed windfall was real.
 
-Keep this slide high-level unless there is a clean failure screenshot.
-
-## Slide 11: Quiz Time
+## Slide 11: When It Comes To Exploits... Quiz Time
 
 Dense talking points:
 
-- Ask: "Which of these are player keys?"
-- Show 4-6 key-looking strings.
-- Reveal: all are player keys.
-- Keep team names blurred.
-- Keep keys redacted/truncated so none are usable credentials.
-- Point is funny, but also serious: plaintext HTTP made secrets observable.
-- Tie back to red-team mindset: real systems have surfaces outside core algorithm.
+- Slide title: "When it comes to exploits... quiz time: which of these are player keys?"
+- On-slide content: only the key-looking values.
+- Reveal text: "All of them."
 
 Speaker notes:
 
-> This is the fun red-team slide. We ask which values are real player keys, then reveal that all are. Keep it redacted. The point is not to leak credentials; the point is that system design choices matter. The game used plaintext HTTP, so player keys were observable on the network. That is exactly the kind of thing a red-team mindset catches.
+> Keep this slide minimal. We show key-looking values, ask which are player keys, then reveal all of them are. The joke is that the server used plaintext HTTP, so packet sniffing exposed them. Keep actual values redacted/truncated enough that no usable credentials are shown.
 
 Visual:
 
-- Redacted/blurred screenshot with key-like values.
-- Big reveal: "All of them."
+- Title + key list only.
+- Then reveal: "All of them."
 
 ## Slide 12: How We Designed The Bot
 
 Dense talking points:
 
-- Began with a normal mining/crafting bot.
-- Built a pre-trade simulator to understand the non-trading economy.
-- Added metric printing and scripts to identify bottlenecks.
-- Used simulator questions to guide implementation:
-  - Are extra factories worth it, or does one factory win faster?
-  - Is early capacity better than early speed?
-  - Which phase dominates runtime?
-- Preserved baseline bot as comparison.
-- Added trade strategy as opt-in path.
-- Used live config/docs so recipes, prices, and tax were not hardcoded.
-- Designed the bot as phases:
-  - capital mining
-  - first Rocket Part flip
-  - Granite dump
-  - final crafting
+- Use simple tiles/icons, not dense bullets.
+- Calculator visual: meta-analysis + economic simulator.
+- Gauge/chart visual: metric printing.
+- Branches visual: parallel strategy exploration + shared learnings.
+- Live document visual: docs updated regularly from live configs.
+- Lab sliders visual: extensive experiments to tune parameters.
 
 Speaker notes:
 
-> This slide is about design discipline. We did not jump straight into the final trading bot. We first built enough baseline and simulation infrastructure to understand the game. Then we kept the baseline as a control, added metrics, and used phase-based design so the bot could behave differently before and after the market opportunity.
+> This slide is about how we worked. We used meta-analysis and an economic simulator to understand the search space, printed metrics to make bottlenecks visible, explored options in parallel, merged learnings through shared docs, kept configs current from live data, and ran experiments to choose parameters.
 
 Keep code names out unless panel asks; this slide is about design process.
 
@@ -405,64 +413,81 @@ Keep code names out unless panel asks; this slide is about design process.
 
 Dense talking points:
 
-- Pre-trade simulator compared normal mining strategies cheaply.
-- Metric scripts exposed phase timings and bottlenecks.
-- Experiments we cared about:
-  - lean fleet versus more miners
-  - one factory versus extra factories
-  - early capacity versus early speed
-  - pathing/task allocation changes
-- Message: we used experiments to kill weak ideas early.
+- Use 2-3 compact experiment cards.
+- Experiment 1: blackboard/guild architecture.
+  - Idea: bots submit tasks to a shared blackboard; bots or bot-guilds independently pick tasks and finish them.
+  - Pro: general architecture, adaptable to many game formats.
+  - Con: too much coordination overhead for very short games; benefits do not kick in.
+  - Decision: use more direct phase-based control for final strategy.
+- Experiment 2: fleet/build-parameter sweeps.
+  - Idea: vary miners, scouts, and factory assumptions.
+  - Pro: fast way to find bottlenecks.
+  - Con: some improvements did not pay back inside a short game.
+  - Decision: keep only changes that improved speed to trade/win.
+- Message: experiments were not failures; they narrowed the search space.
 
 Speaker notes:
 
-> After the design slide, this proves the process. We did not rely on intuition alone. We simulated, measured, compared, kept the parts that improved runtime, and discarded ideas that looked attractive but did not pay back.
+> This slide should show judgment. The blackboard architecture is a good example: it is elegant and general, but in a 90-second game, coordination overhead matters more than long-term flexibility. We kept the lesson and moved toward direct phase control.
 
-## Slide 14: Metric Graph
+## Slide 14: Metrics: What Changed
 
 Dense talking points:
 
-- Use this one slide to show final improvement.
-- Candidate graphs:
-  - 220s baseline expectation vs 90s live trade path.
-  - Timeline: 0s start, 30s market open, first RP sale, final buy, final craft.
-  - One clean experiment/result chart if better than before/after.
-- Message: strategy was tested live and improved from observed bottlenecks.
+- Use a 2x2 layout: two pairs of plots.
+- Pair 1: baseline / pre-trade comparison.
+  - Plot A: baseline rocket pace or phase timeline.
+  - Plot B: improved/miner/fleet experiment.
+  - Caption includes median time for both.
+- Pair 2: trading-enabled comparison.
+  - Plot C: trade phase timeline.
+  - Plot D: final Rocket Part / win-time curve.
+  - Caption includes median time for both.
+- Keep plot labels large; put only median times and one takeaway on slide.
 
 Speaker notes:
 
-> This graph should make the final result tangible. The audience should see that the arbitrage did not remain a whiteboard idea: it turned into a faster execution path with measured phases and known failure modes.
+> This slide is the evidence slide. We show two pairs: first, the baseline experiments that motivated the search for a better strategy; second, the trading-enabled runs that show the improvement. The presenter should call out median times for each pair rather than explaining every curve.
 
-- Prefer one readable chart over multiple noisy ones.
+Slide text:
+
+```text
+Annotate each plot with its median time.
+Takeaway: experiments moved us from mining optimization to market execution.
+```
 
 ## Slide 15: What We Took Away
 
 Dense talking points:
 
-- Best strategies come from understanding incentives, not optimizing blindly.
-- Baseline first made the trading strategy credible.
-- Simulator + metrics kept debate grounded.
-- Trading alpha was only useful because execution was disciplined.
-- Red-team thinking helped us see both game mechanics and infrastructure risks.
-- What leaders should remember:
-  - strategic discipline
-  - production design
-  - testing and metrics
-  - adaptation under new conditions
-  - sharp but responsible red-team instincts
+- Use a 2x2 "what we learned" grid with one icon and one sentence each.
+- Learning 1: Incentives beat surface mechanics.
+  - The game looked like mining; the edge was pricing.
+- Learning 2: A baseline makes bold strategy credible.
+  - We earned the right to pivot by first understanding normal play.
+- Learning 3: Metrics turn arguments into decisions.
+  - Simulations, logs, and medians replaced taste debates.
+- Learning 4: Exploits still need engineering discipline.
+  - The alpha only mattered because state, timing, tax, and adversaries were handled.
+
+Suggested visual:
+
+```text
+┌────────────────────────────┬────────────────────────────┐
+│ Incentives > surface rules │ Baseline before moonshot    │
+│ "pricing, not pickaxes"    │ "know normal before weird"  │
+├────────────────────────────┼────────────────────────────┤
+│ Metrics > opinions         │ Exploit + discipline        │
+│ "logs settled debates"     │ "edge must survive reality" │
+└────────────────────────────┴────────────────────────────┘
+
+Footer: We did not mine harder; we found what the game mispriced.
+```
 
 Speaker notes:
 
-> The takeaway is not just that we found an arbitrage. The takeaway is how we worked: understand the system, build a baseline, measure bottlenecks, test alternatives, keep what works, and stay alert to adversarial details. The strategy was exciting because the process made it executable.
+> The closing should make us look like a team that can reason under uncertainty. The arbitrage is the memorable part, but the process is the transferable part: understand incentives, build the baseline, measure decisions, then engineer the exploit so it survives the messy real game.
 
-Closing claim options:
+Closing line:
 
-- "We did not mine harder; we found what the game mispriced and built the bot to trade it."
-- "Resurrection mined enough to mint one Rocket Part, then used the market to resurrect the rest."
-- "We turned pickaxes into purchasing power."
-
-## Remaining Choices
-
-- Pick one or two clean graphs: experiments if useful, trade strategy results if only one graph survives.
-- Add team-member names only where each person is comfortable owning the point.
-- Pick one closing line from the options above.
+- "We did not mine harder; we found what the game mispriced."

@@ -266,6 +266,21 @@ Do not:
 - Name/blame teams.
 - Make the slide feel like credential theft is the core achievement.
 
+## Exploit / Bug Context: Negative Granite
+
+There was also a negative Granite / 16-bit holding ceiling issue discovered during bigtrader testing.
+
+Short version:
+
+- Selling 1 Rocket Part should produce a windfall around 545K-600K Granite.
+- Server holdings appear bounded by 16-bit quantity representation (`32767` max).
+- In one run, post-sale cargo reported Granite as `32767`, while frontend/display behavior showed a negative-looking value around `-32k`.
+- Practical lesson: the full theoretical windfall was not safely representable as normal cargo.
+- Strategy implication: do not gate progress on `granite >= 100000`; instead detect that the Rocket Part sale landed and design around reachable/spendable Granite.
+- Presentation framing: "Even the exploit had an exploit: the windfall overflowed the game economy representation."
+
+Use this as an optional speaker-note detail under exploits/counters. Do not put too much protocol detail on a slide unless asked in Q&A.
+
 ## How To Use This In Slides
 
 This file should inform accuracy and speaker notes. It should not become dense slide text.
