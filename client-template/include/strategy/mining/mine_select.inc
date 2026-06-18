@@ -120,6 +120,15 @@
     for (const auto &tile : path) {
       if (!world.IsBlocked(tile) || !world.IsDiggable(tile))
         continue;
+      // Skip a wall this bot CANNOT mine: a tier-2 blocker (e.g. Silicon) dug by
+      // a non-advanced miner is rejected by the server (kInvalidActionForThisBot
+      // Variant) — it wastes the dig and re-stalls the bot. Leave it for an
+      // advanced miner / a different escape route.
+      auto bchk = world.blockers.find(tile);
+      if (bchk != world.blockers.end() &&
+          world.ResourceTier(bchk->second.id) >= 2 &&
+          !world.CanMineTier2(state.variant))
+        continue;
       for (int k = 0; k < 4; ++k) {
         json::Position n{(Kilometer)(tile.x + dx[k]), (Kilometer)(tile.y + dy[k])};
         if (!world.InBounds(n.x, n.y) || world.IsBlocked(n))

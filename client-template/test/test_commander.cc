@@ -1030,3 +1030,34 @@ TEST(Commander, RampScaleStaysQuietWhenNotStarved) {
   }
   EXPECT_EQ(CommanderPeer::RampHelpMiners(cmd), 0);
 }
+
+// ----------------------------------------------------- density-biased scan --
+
+// Scan-center selection must prefer unexplored ground NEAR a known resource
+// cluster (more deposits likely nearby) over a NEARER empty center. Resources
+// cluster, so this finds more per scan. Without the density term the nearer empty
+// center would win on the distance penalty alone.
+TEST(Commander, ScanPrefersResourceClusterOverNearerEmpty) {
+  auto cfg = MakeRun2Config(20, 20, 20);
+  // Reveal a small patch around (10,10) and a 5-tile Granite cluster near (2,2);
+  // everything else stays UNKNOWN. (No SetPlan → no demand → the scarce-frontier
+  // gamma term is off, isolating the density term.)
+  std::vector<json::LandUpdate> cluster = {
+      Land(1, 1, true, {{.id = 0, .amount = 100}}),
+      Land(2, 1, true, {{.id = 0, .amount = 100}}),
+      Land(1, 2, true, {{.id = 0, .amount = 100}}),
+      Land(2, 2, true, {{.id = 0, .amount = 100}}),
+      Land(3, 2, true, {{.id = 0, .amount = 100}})};
+  World w = MakeWorldPartial(cfg, P{10, 10}, 1, cluster);
+  Commander cmd(cfg);
+  BotState miner;
+  miner.variant = V::kMiningBot;
+  miner.position = P{10, 10};
+  miner.energy = 1000;
+  auto c = CommanderPeer::BestScanCenter(cmd, 2, miner, w);
+  ASSERT_TRUE(c.has_value());
+  // Grid centers are {2,7,12,17}; (7,7)/(12,12) are nearer the bot but empty.
+  // The density bonus must steer the scan to the cluster center (2,2).
+  EXPECT_EQ((int)c->x, 2);
+  EXPECT_EQ((int)c->y, 2);
+}

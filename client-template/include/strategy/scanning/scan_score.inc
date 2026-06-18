@@ -54,6 +54,11 @@
         double dist = std::hypot((double)cx - state.position.x,
                                  (double)cy - state.position.y);
         double score = unknown - params_.scan_alpha * dist;
+        // Cluster-density bonus: prefer unexplored centers near KNOWN resource
+        // clusters (more deposits likely nearby) over empty far ground. Reach 2r
+        // so a center just OUTSIDE a known cluster still sees it. Only candidates
+        // with unknown>0 reach here, so this never re-scans a fully-known cluster.
+        score += params_.scan_delta * ResourceDensity(c, world, 2 * r);
         if (MineReservedByOther(c, id) || ScanReservedByOther(c, id))
           score -= params_.scan_beta;
         if (frontier) {
