@@ -59,72 +59,96 @@ means market is expensive versus this model; negative means cheap.
 
 ## Bot Architecture
 
-The bot is an event-driven controller. `client_main.cc` joins a game, opens the
-player websocket, turns every server update into local `Bot` actors, then calls
-`Strategy::OnUpdate`. Strategy keeps the learned world state and asks Commander
-to decide one small action per idle bot.
+Bigtrader is an event-driven trading strategy layered on the normal bot loop.
+`client_main.cc` joins the game, opens `/update`, opens `/trades` when
+`BIGTRADER` is set, then calls `Strategy::OnUpdate`. `Strategy` always refreshes
+`World`; bigtrader mode delegates decisions to `TradeCommander` instead of the
+default `Commander`.
 
 ```text
-server websocket
-      |
-      v
-client_main.cc
-      |
-      v
-Strategy::OnUpdate(update, bots)
-      |
-      +--> World::Ingest(update)
-      |
-      +--> Commander::Tick(world, bots)
-                 |
-                 +--> PickGoal(...)
-                 +--> ExecuteIntent(...)
-                          |
-                          v
-                    Bot HTTP action
-                    move/scan/mine/transfer/build
+/update ws                      /trades ws
+    |                               |
+    v                               v
+client_main.cc                 Market::Ingest
+    |                               |
+    v                               |
+Strategy::OnUpdate(update, bots) <--+
+    |
+    +--> World::Ingest(update)
+    |
+    +--> BIGTRADER ? TradeCommander::Tick : Commander::Tick
+                         |
+                         v
+                  Bot HTTP actions
+                  mine/build/craft/buy/sell
 ```
 
 `client_main.cc` owns process setup: parse config, choose game, load map config,
-join player, subscribe websocket, and maintain the live `Bot` actor list. It
-does not choose strategy; it only feeds updates into Strategy.
+load trade config, join player, subscribe websockets, and maintain the live
+`Bot` actor list. It also has a short stall watchdog; trade phases can produce
+no normal bot jobs, so reconnects force fresh snapshots.
 
-`Strategy` is the thin orchestrator. It has two fields: `World` and `Commander`.
-On each update it refreshes world state, runs commander once, and logs a compact
-snapshot.
+`Strategy` is the switchboard. It owns `World`, the default `Commander`, and an
+optional `TradeCommander`. `BIGTRADER` creates the trade commander; otherwise
+the baseline supply-chain commander runs.
 
 ```text
 Strategy
-  World      = facts learned from server
-  Commander  = decisions and per-bot control state
+  World           = server facts
+  Commander       = normal rocket-chain bot
+  TradeCommander  = bigtrader phase machine, only if BIGTRADER
+  Market*         = live order book from /trades
 ```
 
-`World` is source of truth. It stores our bots, visible enemy bots, factory
-cargo, resource tiles, known terrain, blocked cells, job updates, and quota
-remaining. It does no planning.
+`World` is authoritative for holdings and bot state: factory cargo, bot
+positions/jobs, known resources, terrain, blocked cells, enemies, and quota.
+Market fills are trusted only after they appear in `/update` cargo.
 
-`Commander` owns decisions. It computes mode (`Survey`, `Snowball`, `Harvest`),
-keeps reservations for mines/scans, skips busy bots, executes current intents,
-and assigns new intents to idle bots.
+`Market` is the live order book. The `/trades` websocket sends `order_add` and
+`order_remove`; `Market` stores resting orders by id and exposes best bid/ask
+plus fillable quantities. It is mutex-guarded because `/trades` and `/update`
+run on different callback threads.
 
 ```text
-busy bot -> leave alone
-idle bot -> keep intent if waiting
-idle bot with done/no intent -> PickGoal -> ExecuteIntent
+/trades event
+    |
+    +--> order_add    -> Market.orders[id] = order
+    +--> order_remove -> erase order
+    +--> strategy reads BestAsk / BestBid / fillable qty
 ```
 
-`Intent` is the per-bot task. Examples: scout, move to mine, mine, deliver, build.
-The executor sends at most one HTTP action, records the returned job id, and
-returns `Issued`, `Waiting`, or `Done`.
+`TradeCommander` is the bigtrader brain. It wins by mining early tier-1 raws,
+using those raws and Granite to buy inputs for one Rocket Part, selling that
+Rocket Part, buying the final input kit, dumping excess Granite, then crafting
+the win.
 
 ```text
-IntentScouting      -> move until scan range -> scan
-IntentMovingToMine  -> path to approach tile
-IntentMining        -> mine tile once
-IntentDelivering    -> move adjacent -> transfer
-IntentBuildingBot   -> build miner when affordable
+Ramp -> FirstRp -> Sell -> BuyInputs -> Dump -> Final
+  |        |        |         |          |        |
+  mine     buy      sell RP   buy kit    clear    craft
+  raws     inputs   for 600k  inputs     granite  win
 ```
 
-`Pathing` is shared support. Commander uses BFS from bot/factory positions to
-pick reachable goals. Intent execution marks blocked cells when the server
-rejects a move, so later paths learn from failures.
+Factory behavior is phase-specific. Ramp builds miners. FirstRp sells mined raws
+for Granite and buys missing intermediates only when live asks can fill. Sell
+sells the first Rocket Part into a live bid. BuyInputs batches the full kit.
+Dump clears asks and rests a huge bid so the market maker crosses it. Final
+builds cap scouts if safe and crafts Rocket Parts.
+
+Miners stay simple. TradeCommander reuses the proven `Intent` executor for
+move, mine, deliver, and scout. Its miner picker targets reachable tier-1 raws,
+prefers Granite, avoids duplicate claimed tiles, delivers when full, and scouts
+when nothing useful is known.
+
+```text
+mining bot idle
+    |
+    +--> cargo full      -> deliver to factory
+    +--> reachable raw   -> move/mine tier-1 tile
+    +--> cargo nonempty  -> deliver
+    +--> no raw known    -> scout
+```
+
+`Intent` is the action boundary. It sends one HTTP action, records the real job
+id, handles energy waiting, and learns blocked paths from rejected moves. This
+keeps market logic in `TradeCommander` and bot mechanics in one executor.
