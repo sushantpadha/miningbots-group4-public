@@ -88,7 +88,12 @@ miningbots::json::BotUpdate* get_bot(BotId id, std::vector<miningbots::json::Bot
   return nullptr;
 }
 
-miningbots::client::Bot* get_bot_actor(BotId id, std::vector<miningbots::client::Bot> bot_list){
+// bot_list MUST be by reference: returning &bot into a by-value COPY dangled the
+// instant this returned (the copy's destructor freed the Bot buffer), and the
+// caller then wrote through it in SetLastUpdate — heap-use-after-free that crashed
+// under multi-client load (AddressSanitizer-confirmed: free at return, write at the
+// SetLastUpdate call site).
+miningbots::client::Bot* get_bot_actor(BotId id, std::vector<miningbots::client::Bot> &bot_list){
   for(miningbots::client::Bot &bot:bot_list){
     if(bot.bot_id_==id){
       return &bot;
