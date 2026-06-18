@@ -63,6 +63,8 @@ public:
       input_multiple_ = std::max(1, atoi(m));
     if (const char *n = std::getenv("BT_TARGET_MINERS"))
       target_miners_ = std::max(0, atoi(n));
+    if (const char *c = std::getenv("BT_CAP_BOTS"))
+      cap_bots_ = std::max(0, atoi(c));
   }
 
   void Tick(World &world, std::vector<Bot> &bots) {
@@ -73,6 +75,7 @@ public:
     for (auto &b : bots)
       actors[b.bot_id_] = &b;
 
+    UpdateDumpProgress();
     AdvancePhase(world);
     if (phase_ != last_logged_phase_) {
       SPDLOG_INFO("bigtrader: phase = {} (granite={}, rp={})", PhaseName(phase_),
@@ -81,7 +84,13 @@ public:
     }
 
     DriveFactory(world, actors);
-    if (phase_ == Phase::Ramp || phase_ == Phase::FirstRp)
+    // Mine only up to BUY_INPUTS. Once the kit is bought we forget mining: more
+    // mined raw would only pile onto the holding tax, and from DUMP onward the
+    // stream stays alive without the miner heartbeat — the dump cross + cap-scout
+    // builds bridge DUMP, the craft jobs bridge FINAL, and the 3 s stall watchdog
+    // backstops any gap. (Pre-DUMP the factory only issues instant trades, so the
+    // miners are still needed there to keep the /update stream flowing.)
+    if (phase_ < Phase::Dump)
       DriveMiners(world, actors);
   }
 
@@ -91,22 +100,51 @@ private:
   // ======================================================================
 
   void AdvancePhase(const World &world) {
-    int granite = world.FactoryHolding(currency_);
     int rp = world.FactoryHolding(rp_id_);
     auto bump = [&](Phase p) { if ((int)p > (int)phase_) phase_ = p; };
 
+    // Every transition fires on an OBSERVED EVENT, never on a granite magnitude.
+    // Holdings are int16 server-side (max 32767): the ~545k RP windfall is
+    // unrepresentable, so any "granite >= N" gate is meaningless. Watch what
+    // actually happened instead.
     if (MarketOpen())
       bump(Phase::FirstRp);
-    if (rp >= 1 || sold_)
+
+    // FIRST_RP -> SELL: a craftable Rocket Part is in the factory.
+    if (rp >= 1)
       bump(Phase::Sell);
-    if (granite >= kWindfallThreshold) { // the RP sale landed
-      sold_ = true;
+
+    // SELL -> BUY_INPUTS: the sale EXECUTED. We issued the /sell while holding the
+    // RP and it has since left the factory (rp back to 0) -> the granite (capped
+    // 32767) has landed. Gate on the order completing, not on a windfall size.
+    if (sell_issued_ && rp == 0)
       bump(Phase::BuyInputs);
-    }
-    if (phase_ == Phase::BuyInputs && InputsReady(world, win_target_ * input_multiple_))
+
+    // BUY_INPUTS -> DUMP: the full win-kit of inputs is held.
+    if (phase_ == Phase::BuyInputs &&
+        InputsReady(world, win_target_ * input_multiple_))
       bump(Phase::Dump);
-    if (phase_ >= Phase::Dump && sold_ && granite < kWindfallThreshold / 10)
+
+    // DUMP -> FINAL: the dump bid FILLED (the MM refresh crossed it), so the
+    // granite escrow is released and the holding tax lifts -> energy regen is back
+    // for the final crafts. Detected from the order leaving the book (see
+    // UpdateDumpProgress), not from cargo granite -- escrow zeroed that the moment
+    // we rested the bid.
+    if (phase_ == Phase::Dump && dump_done_)
       bump(Phase::Final);
+  }
+
+  // Watch our resting dump bid: once we've seen it on the book, its later
+  // DISAPPEARANCE means the MM refresh crossed it (granite spent for 1 Vib, escrow
+  // released, tax lifted). That -- not cargo granite, which escrow zeroed at rest
+  // -- is the true "dump done" signal.
+  void UpdateDumpProgress() {
+    if (!dump_posted_ || dump_done_ || dump_order_id_ == 0 || market_ == nullptr)
+      return;
+    if (market_->HasOrder(dump_order_id_))
+      dump_seen_resting_ = true;
+    else if (dump_seen_resting_)
+      dump_done_ = true;
   }
 
   bool MarketOpen() const {
@@ -220,27 +258,63 @@ private:
     if (world.FactoryHolding(rp_id_) >= 1) {
       int lim = SellLimit(rp_id_);
       int qty = FillableSellQty(rp_id_, lim, 1);
-      if (qty > 0)
+      if (qty > 0) {
         IssueTrade(f, world, f.Sell(rp_id_, qty, lim), "sell rocket part");
+        sell_issued_ = true; // arms the SELL -> BUY_INPUTS event gate
+      }
     }
   }
 
   void FactoryBuyInputs(World &world, Bot &f) {
+    // BATCH every needed input in ONE tick. Trades are synchronous HTTP calls
+    // with no job gate (unlike craft/build), so we can fire them all now instead
+    // of one per /update. This matters because the /update stream only flows while
+    // a bot has an active job; in this phase the factory has none and the (energy-
+    // dead) miners issue nothing, so the server streams nothing and the next Tick
+    // arrives only when the stall watchdog forces a reconnect (~12 s). One buy per
+    // tick at that cadence can't assemble the kit before the game ends — so we buy
+    // the whole affordable, fillable kit in this single tick.
+    const json::CraftRecipe *r = config_.RecipeOf(rp_id_);
+    if (!r)
+      return;
     int target = win_target_ * input_multiple_;
-    if (auto in = NextInputToBuy(world, target); in) {
-      int lim = BuyLimit(in->id);
-      // Buy only what the book can fill right now — the rest comes next refresh.
-      // Never oversize past liquidity (the remainder would rest and escrow-tax us).
-      int qty = FillableBuyQty(in->id, lim, in->amount);
-      if (qty > 0)
-        IssueTrade(f, world, f.Buy(in->id, qty, lim), "buy bulk input");
+    int granite = world.FactoryHolding(currency_); // running local estimate:
+    // world holdings won't refresh until the next /update, so we must debit each
+    // buy from this local figure to avoid over-committing the int16-capped granite.
+    bool issued = false;
+    for (const auto &in : r->inputs) {
+      // Buy the RP kit PLUS the scouts' resource cost (CapBotExtra) so the FINAL
+      // cap-bot builds draw from surplus, never the kit.
+      int need =
+          in.amount * target + CapBotExtra(in.id) - world.FactoryHolding(in.id);
+      if (need <= 0)
+        continue;
+      int lim = BuyLimit(in.id);
+      if (lim <= 0)
+        continue;
+      // Cap by live book liquidity (no resting remainder = no escrow) AND by the
+      // granite we have left in this batch (no unaffordable remainder either).
+      int qty = std::min({need, FillableBuyQty(in.id, lim, need), granite / lim});
+      if (qty <= 0)
+        continue;
+      IssueTrade(f, world, f.Buy(in.id, qty, lim), "buy bulk input");
+      granite -= qty * lim; // worst-case debit (real fill ≤ this)
+      issued = true;
     }
+    if (!issued)
+      Trace(fmt::format("BUY_INPUTS wait: granite={}, no affordable/fillable input "
+                        "(steel askqty={})",
+                        world.FactoryHolding(currency_),
+                        market_ ? market_->AskQtyUpTo(steel_id_, BuyLimit(steel_id_))
+                                : -1));
   }
 
   void FactoryDump(World &world, Bot &f) {
     int granite = world.FactoryHolding(currency_);
-    if (granite < kWindfallThreshold / 10)
-      return; // effectively dumped already
+    if (granite <= kDumpBuffer) {
+      dump_done_ = true; // nothing meaningful to dump — regen already fine
+      return;
+    }
     if (dump_posted_)
       return; // bid is resting — wait for the next MM refresh to cross it
     // Step 1: clear every vib ask below our coming bid, so the bid RESTS (a bid
@@ -263,6 +337,8 @@ private:
     std::string resp = f.Buy(vib_id_, 1, price);
     dump_order_id_ = detail::ParseJobId(resp);
     dump_posted_ = true;
+    if (dump_order_id_ == 0)
+      dump_done_ = true; // filled immediately (no rest) — granite already gone
     StampCooldown(f.bot_id_, world);
     SPDLOG_INFO("bigtrader: dump bid 1 Vib @ {} -> order {}", price, dump_order_id_);
   }
@@ -270,8 +346,52 @@ private:
   void FactoryFinal(World &world, Bot &f) {
     if (world.FactoryHolding(rp_id_) >= win_target_)
       return; // win imminent — server will send kEndInWin
+    // Raise the holding cap first (cheap scouts), THEN craft. Each non-factory bot
+    // lifts the market holding cap (base + per_bot·#bots), so a heavier input/
+    // leftover hold taxes our craft-energy regen less. Built here in FINAL, not
+    // during BUY/DUMP, because that is the only window the factory has energy: the
+    // 32767 granite hold before the dump cross floors regen at 0. Funded by the
+    // extra Steel pre-bought in BUY_INPUTS, and CanBuildCapBot reserves the full
+    // remaining RP kit so a scout never robs a craft.
+    if (cap_bots_built_ < cap_bots_ && CanBuildCapBot(world)) {
+      IssueJob(f, world, f.BuildBot(json::Variant::kScoutBot), "build cap scout");
+      ++cap_bots_built_;
+      return;
+    }
     if (HasInputsFor(world, 1) && CanCraftRp(world))
       IssueJob(f, world, f.Craft(rp_recipe_), "craft rocket part");
+  }
+
+  // A cap scout is buildable only when the factory can spare the build energy AND
+  // still keep every input the remaining crafts need — the scout's resource cost
+  // must come from genuine surplus (the extra we bought), never the RP kit.
+  bool CanBuildCapBot(const World &world) const {
+    if (FactoryEnergy(world) <
+        detail::BuildEnergyOf(world, json::Variant::kScoutBot))
+      return false;
+    int crafts_left = win_target_ - world.FactoryHolding(rp_id_);
+    for (const auto &c : config_.BuildCost(json::Variant::kScoutBot)) {
+      int reserve = RecipeNeed(c.id) * std::max(0, crafts_left);
+      if (world.FactoryHolding(c.id) < c.amount + reserve)
+        return false;
+    }
+    return true;
+  }
+  // Per-unit amount of `id` in the RP recipe (0 if not an input).
+  int RecipeNeed(ResourceId id) const {
+    if (const json::CraftRecipe *r = config_.RecipeOf(rp_id_))
+      for (const auto &in : r->inputs)
+        if (in.id == id)
+          return in.amount;
+    return 0;
+  }
+  // Extra units of `id` to pre-buy so we can build `cap_bots_` scouts on top of
+  // the RP kit (0 if the scout doesn't use `id`).
+  int CapBotExtra(ResourceId id) const {
+    for (const auto &c : config_.BuildCost(json::Variant::kScoutBot))
+      if (c.id == id)
+        return c.amount * cap_bots_;
+    return 0;
   }
 
   // ======================================================================
@@ -743,9 +863,8 @@ private:
 
   static constexpr ResourceId kNoRes = 0xFFFF;
   static constexpr int kTierBuyCap = 150;            // MM units/refresh
-  static constexpr int kWindfallThreshold = 100000;  // "the RP sale landed"
-  static constexpr int kDumpBuffer = 1000;           // granite left after dump
-  static constexpr uint64_t kTradeCooldown = 4;      // updates between trades
+  static constexpr int kDumpBuffer = 50;             // granite left after dump
+  static constexpr uint64_t kTradeCooldown = 1;      // updates between trades
 
   json::MapConfig config_;
   json::TradeConfig trade_;
@@ -754,9 +873,11 @@ private:
   Phase phase_{Phase::Ramp};
   Phase last_logged_phase_{Phase::Final}; // force a first log
   std::string last_trace_;                // last Trace() reason (rate-limit)
-  bool sold_{false};
+  bool sell_issued_{false};               // RP /sell fired -> arms SELL->BUY gate
   bool dump_cleared_{false};
   bool dump_posted_{false};
+  bool dump_seen_resting_{false};         // dump bid observed on the book
+  bool dump_done_{false};                 // dump bid filled (escrow released)
   Id dump_order_id_{0};
 
   ResourceId rp_id_{10};
@@ -768,6 +889,8 @@ private:
   int input_multiple_{1}; // MVP: buy exactly the quota; BT_INPUT_MULTIPLE>1 adds
                           // theft redundancy (e.g. 2 = inputs for 40 RP).
   int target_miners_{3};
+  int cap_bots_{2};        // scouts built in FINAL to raise the holding cap
+  int cap_bots_built_{0};
 
   std::unordered_map<BotId, Intent> intents_;
   std::unordered_map<BotId, uint64_t> cooldown_until_;

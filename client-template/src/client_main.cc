@@ -501,7 +501,13 @@ int main(int argc, char ** argv) {
   // game. Updates normally arrive ~10+/s, so >kStallMs of silence (after the
   // first update has been seen) means the stream is dead: force a reconnect,
   // which re-subscribes and resumes the feed if the server is still alive.
-  const long long kStallMs = 12000;
+  // 3 s, not 12 s: during the bigtrader trade phases (BUY_INPUTS/DUMP) the factory
+  // issues only instant trades and the miners are idle, so NO bot has an active job
+  // and the server streams nothing — the only thing that advances a tick is this
+  // watchdog forcing a reconnect+snapshot. A 12 s interval made each trade-phase
+  // step take 12 s (too slow to finish before the game ends); 3 s still sits well
+  // above the normal ~10 updates/s cadence, so it won't false-trigger during play.
+  const long long kStallMs = 3000;
   long long last_reconnect_ms = 0;
   while (true) {
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
