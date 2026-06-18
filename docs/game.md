@@ -1,37 +1,31 @@
 # MiningBots Game Handoff
 
-Read this file with [map_config.md](map_config.md). Together they are enough context for a new session: this file explains rules and strategy semantics; `map_config.md` is the live numeric snapshot with creation time and source URL.
+Read this with [map_config.md](map_config.md) and [trade_config.md](trade_config.md).
+Together they are the handoff set:
+
+- `game.md`: stable rules, lifecycle, and strategy state.
+- `map_config.md`: latest pulled map, recipe, bot, action, and win-condition numbers.
+- `trade_config.md`: latest pulled market, price, and holding-tax numbers.
 
 Source of truth order:
 
 1. Live server responses: `/games`, `/map_config`, `/trade_config`, websocket updates.
-2. [map_config.md](map_config.md): stale-safe snapshot from one pull.
-3. This file: stable rules and gotchas.
+2. [map_config.md](map_config.md) and [trade_config.md](trade_config.md): stale-safe snapshots from one pull.
+3. This file: stable rules, gotchas, and handoff reminders.
 
-Do not hardcode map size, resource rates, recipes, bot costs, win condition, or trade config in strategy code. Read server config and merge websocket state.
+Do not hardcode map size, resource rates, recipes, bot costs, win condition, prices, tax, or trade ladder values in strategy code. Read server config and merge websocket state.
 
 ## Current Project State
 
-Repo contains participant docs, console client, and C++ starter client under `client-template/`. Current useful handoff docs are this file and [map_config.md](map_config.md). Older docs may be helpful for endpoint details, but can be redundant or stale.
+Repo contains participant docs, console client, and C++ starter client under `client-template/`. Current useful handoff docs are this file, [map_config.md](map_config.md), and [trade_config.md](trade_config.md). Older docs may help for endpoint details, but can be redundant or stale.
 
-Current config note from snapshot pull: `client-template/config/server_config.json` pointed at `trainers.tnkr.be:35024` but refused connection; `client-template/config/server_config_comp.json` pointed at live `trainers.tnkr.be:35004` and supplied the current snapshot.
+Current config note from snapshot pull: `client-template/config/server_config.json` points at `trainers.tnkr.be:35024`, but that port refused connection during the earlier snapshot pull. `client-template/config/server_config_comp.json` points at live `trainers.tnkr.be:35004` and supplied the current snapshots.
 
 ## Goal
 
 Win by holding the full `win_condition` quota inside one factory bot. Cargo across factories does not pool. If multiple players satisfy the quota on the same server tick, all are winners; otherwise first detected winner ends the game.
 
-Current snapshot goal: one factory holds 20 Rocket Parts (`id=10`). Rocket Parts are crafted, not mined.
-
-Current raw cost for 20 Rocket Parts:
-
-- 540 Granite
-- 300 Vibranium
-- 200 Adamantite
-- 80 Unobtanium
-- 800 Copper
-- 400 Silicon
-
-Silicon is tier 2. Only `kAdvancedMinerBot` mines tier 2, so Advanced Miners gate Rocket Part production.
+Current snapshot goal is in [map_config.md](map_config.md#game), and raw cost is in [map_config.md](map_config.md#craft). As of the latest pull, one factory must hold 20 Rocket Parts (`id=10`). Rocket Parts are crafted, not mined.
 
 ## Board
 
@@ -56,34 +50,23 @@ Treat `bot_updates` as truth for actual starting bots, positions, energy, cargo,
 - `kScoutBot`: fast scanner, buffs nearby miner speed.
 - `kDisruptorBot`: fast, explodes, zeroes nearby energy, then dies.
 
-Only factory bots build. Builds consume resources and energy on accept. Current snapshot has instant variant build times; Scout and Disruptor use lower build energy than other variants.
+Only factory bots build. Builds consume resources and energy on accept. Current bot costs and variant overrides are in [map_config.md](map_config.md#bots).
 
 Usual starting fleet: 1 factory + 2 miners on one traversable tile with full energy. Still trust websocket updates over this assumption.
 
 ## Resources And Crafting
 
-Resource IDs index `resource_configs` from `/map_config`. Crafted resources cannot be mined.
+Resource IDs index `resource_configs` from `/map_config`; see [map_config.md](map_config.md#resources). Crafted resources cannot be mined.
 
 Only factory bots craft. Use recipe index from `craft_recipes`.
 
-Current chain:
+Current snapshot chain:
 
 ```text
 Steel -> Circuit + Composite -> Reactor Core -> Rocket Part
 ```
 
-Current per-Rocket-Part raw cost:
-
-```text
-Granite 27
-Vibranium 15
-Adamantite 10
-Unobtanium 4
-Copper 40
-Silicon 20
-```
-
-Strategy should compute this from recipes when possible; numbers above are for human handoff.
+Strategy should compute recipe requirements from `/map_config` when possible. Human-readable current raw totals are in [map_config.md](map_config.md#craft).
 
 ## Energy And Jobs
 
@@ -126,7 +109,7 @@ Core lifecycle:
 
 Granite (`id=0`) is currency. Other resources can be bought or sold by factory bots. Granite itself cannot be traded.
 
-Read `GET /trade_config`; do not hardcode prices, tax, ladder size, or refresh timing.
+Read `GET /trade_config`; do not hardcode prices, tax, ladder size, or refresh timing. Current values are in [trade_config.md](trade_config.md).
 
 Important behavior:
 
@@ -137,7 +120,7 @@ Important behavior:
 - Resting sell escrows resource immediately.
 - Cancel order refunds escrow to owning factory.
 - `/trades` websocket gives public market snapshots and fills.
-- Holdings tax counts all cargo plus escrowed resources.
+- Holdings tax counts all cargo plus escrowed resources. Cap and tax math are in [trade_config.md](trade_config.md#holding-tax).
 - Factory bots do not increase holding cap.
 
 ## Game Start And End

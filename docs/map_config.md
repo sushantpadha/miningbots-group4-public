@@ -1,12 +1,12 @@
 # Live Map Config Snapshot
 
-Created: 2026-06-18 05:57:12 UTC.
+Created: 2026-06-18 06:24:23 UTC.
 
-Source: `GET http://trainers.tnkr.be:35004/map_config?game_id=1244933585`.
+Source: `GET http://trainers.tnkr.be:35004/map_config?game_id=3194926758`.
 
 Cred check: `client-template/config/server_config.json` points `35024`, but that port refused connection. `client-template/config/server_config_comp.json` points `35004`, live. No player key needed for `/map_config`.
 
-Regenerate when server restarts or config changes. Trust live `/map_config` over this snapshot. Pair with [game.md](game.md) for handoff rules and strategy semantics.
+Regenerate when server restarts or config changes. Trust live `/map_config` over this snapshot. Pair with [game.md](game.md) for rules/strategy semantics and [trade_config.md](trade_config.md) for market values.
 
 ## Game
 
