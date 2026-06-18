@@ -72,6 +72,17 @@ public:
       if (j.contains("books") && j["books"].is_array())
         for (const auto &b : j["books"])
           LoadBookEntry(b);
+    } else if (j.contains("resources") && j["resources"].is_array()) {
+      // Full-book SNAPSHOT feed: {"resources":[{resource_id,fair_price,bids:[..],
+      // asks:[..]}]} with no "type" tag. The local mock and some servers push the
+      // entire book every refresh instead of add/remove events. Reset and reload
+      // so orders that vanished since the last push don't linger. Without this the
+      // book stayed empty → BestAsk null → MarketOpen() never tripped → the bot
+      // was stuck in RAMP and never traded.
+      orders_.clear();
+      ++refresh_count_;
+      for (const auto &b : j["resources"])
+        LoadBookEntry(b);
     }
     // fills/matches (if any) just adjust orders via the add/remove pair; our own
     // holdings come from /update cargo, so no special handling here.
@@ -159,11 +170,14 @@ private:
   };
 
   static std::optional<BookOrder> ParseOrder(const nlohmann::json &j) {
-    if (!j.contains("order_id") || !j.contains("resource_id") ||
-        !j.contains("price_per_unit"))
+    // Order id is "order_id" in the add/remove event feed, but "id" in the
+    // full-book resources snapshot — accept either so both feed shapes load.
+    const bool has_oid = j.contains("order_id") || j.contains("id");
+    if (!has_oid || !j.contains("resource_id") || !j.contains("price_per_unit"))
       return std::nullopt;
     BookOrder o;
-    o.order_id = (Id)j["order_id"].get<long long>();
+    o.order_id = (Id)(j.contains("order_id") ? j["order_id"].get<long long>()
+                                             : j["id"].get<long long>());
     o.rid = (ResourceId)j["resource_id"].get<int>();
     o.price = j["price_per_unit"].get<int>();
     o.quantity = j.value("quantity", 0);

@@ -65,6 +65,16 @@ public:
       target_miners_ = std::max(0, atoi(n));
     if (const char *c = std::getenv("BT_CAP_BOTS"))
       cap_bots_ = std::max(0, atoi(c));
+    if (const char *f = std::getenv("BT_FACTORY_FOLLOW"))
+      factory_follow_ = atoi(f) != 0;
+    if (const char *p = std::getenv("BT_PARALLEL"))
+      parallel_ = atoi(p) != 0;
+    // SAFETY: parallel mode buys a DOUBLE input kit (cheap from the windfall) so
+    // factory-2 only ever draws from the surplus second kit. The assembler keeps a
+    // full 20-rocket kit at all times and can finish solo if factory-2 stalls —
+    // the 2nd factory is pure speed-up, never a risk to the win.
+    if (parallel_ && input_multiple_ < 2)
+      input_multiple_ = 2;
   }
 
   void Tick(World &world, std::vector<Bot> &bots) {
@@ -84,6 +94,10 @@ public:
     }
 
     DriveFactory(world, actors);
+    // Parallel: drive the 2nd factory (craft from staged surplus + ship RPs home).
+    // No-op until it exists (FINAL). Pure upside — never blocks the solo path.
+    if (parallel_)
+      DriveSecondFactory(world, actors);
     // Mine only up to BUY_INPUTS. Once the kit is bought we forget mining: more
     // mined raw would only pile onto the holding tax, and from DUMP onward the
     // stream stays alive without the miner heartbeat — the dump cross + cap-scout
@@ -175,7 +189,20 @@ private:
       return;
 
     switch (phase_) {
-    case Phase::Ramp:      FactoryRamp(world, f); break;
+    case Phase::Ramp:
+      FactoryRamp(world, f);
+      // The RAMP factory has nothing to craft yet (no energy needed), so instead
+      // of sitting still while miners haul granite back and forth, walk it toward
+      // the mining centroid (and away from rivals). Shorter delivery trips bank
+      // granite faster, so the full buy-the-first-RP-inputs kit is ready the
+      // instant the market opens (~30 s) — the whole bigtrader edge hinges on
+      // trading at open. Only when we didn't just issue a build this tick.
+      if (factory_follow_) {
+        auto fit = world.our_bots.find(f.bot_id_);
+        if (fit != world.our_bots.end() && fit->second.job_id == 0)
+          FactoryFollow(world, f);
+      }
+      break;
     case Phase::FirstRp:   FactoryFirstRp(world, f); break;
     case Phase::Sell:      FactorySell(world, f); break;
     case Phase::BuyInputs: FactoryBuyInputs(world, f); break;
@@ -194,6 +221,76 @@ private:
       IssueJob(f, world, f.BuildBot(json::Variant::kMiningBot), "build miner");
   }
 
+  // RAMP staging target: the centroid of our mining bots, nudged AWAY from the
+  // enemy centroid (so we settle near our own granite, not in a contested/rival
+  // cluster). nullopt until we have a miner to follow (then the factory stays put).
+  std::optional<json::Position> RampStagingTarget(const World &world) const {
+    long sx = 0, sy = 0;
+    int n = 0;
+    for (const auto &[id, st] : world.our_bots)
+      if (st.variant == json::Variant::kMiningBot) {
+        sx += st.position.x;
+        sy += st.position.y;
+        ++n;
+      }
+    if (n == 0)
+      return std::nullopt; // no miners yet → nothing to follow
+    double mx = (double)sx / n, my = (double)sy / n;
+    long ex = 0, ey = 0;
+    int en = 0;
+    for (const auto &[id, pos] : world.enemy_bots) {
+      ex += pos.x;
+      ey += pos.y;
+      ++en;
+    }
+    if (en > 0) {
+      double cex = (double)ex / en, cey = (double)ey / en;
+      double vx = mx - cex, vy = my - cey;
+      double len = std::hypot(vx, vy);
+      if (len > 1e-3) { // push a few tiles away from the rival centroid
+        mx += kEnemyPush * vx / len;
+        my += kEnemyPush * vy / len;
+      }
+    }
+    int tx = std::clamp((int)std::lround(mx), 0, world.max_x() - 1);
+    int ty = std::clamp((int)std::lround(my), 0, world.max_y() - 1);
+    return json::Position{(Kilometer)tx, (Kilometer)ty};
+  }
+
+  // Walk the factory one step toward the RAMP staging target. Reuses the proven
+  // IntentRelocating executor (commit-and-move, energy-gated, path-block reroute);
+  // job_id gating in DriveFactory stops a re-issue while the move job is live. A
+  // settle radius prevents thrash once we're parked on the cluster.
+  void FactoryFollow(World &world, Bot &f) {
+    auto target = RampStagingTarget(world);
+    if (!target)
+      return;
+    json::Position fpos = world.factory_pos;
+    if (detail::WithinDist(fpos, *target, kFollowRadius))
+      return; // already parked near the cluster — don't thrash
+    Nav nav = BfsTwoPass(fpos, world);
+    std::optional<json::Position> stop;
+    long best = LONG_MAX;
+    for (const auto &[pos, d] : nav.dist) {
+      long dx = (long)pos.x - target->x, dy = (long)pos.y - target->y;
+      long dd = dx * dx + dy * dy;
+      if (dd < best) { best = dd; stop = pos; }
+    }
+    if (!stop || *stop == fpos)
+      return;
+    MovementPlan route = BuildMovementPlan(nav, *stop, world);
+    if (route.empty())
+      return;
+    IntentRelocating r;
+    r.dest = route.destination();
+    r.route = std::move(route);
+    auto fit = world.our_bots.find(f.bot_id_);
+    if (fit == world.our_bots.end())
+      return;
+    Intent intent = r;
+    ExecuteIntent(intent, fit->second, f, world); // issues the move, sets job_id
+  }
+
   void FactoryFirstRp(World &world, Bot &f) {
     if (HasInputsFor(world, 1)) { // all 5 inputs present → craft the RP
       if (CanCraftRp(world))
@@ -203,53 +300,90 @@ private:
                           FactoryEnergy(world)));
       return;
     }
-    int granite = world.FactoryHolding(currency_);
-    // INCREMENTAL: buy a missing intermediate we can afford AND fill against the
-    // LIVE book right now (cheapest such first). Loop ALL inputs — never bail on
-    // a single unbuyable one. (The old code returned after the cheapest pick even
-    // when its fillable qty was 0 → permanent no-op: the FIRST_RP stall.)
     const json::CraftRecipe *r = config_.RecipeOf(rp_id_);
-    std::optional<InputBuy> pick;
-    int pick_lim = 0, pick_unit = INT_MAX;
-    if (r)
-      for (const auto &in : r->inputs) {
-        int need = in.amount - world.FactoryHolding(in.id);
-        if (need <= 0)
-          continue;
-        int unit = AskPrice(in.id).value_or(BuyLimit(in.id));
-        if ((long)need * (unit + unit / 10) > granite)
-          continue; // can't afford this one yet (+10% drift headroom)
-        int lim = BuyLimit(in.id);
-        int qty = FillableBuyQty(in.id, lim, need);
-        if (qty > 0 && unit < pick_unit) {
-          pick_unit = unit;
-          pick = InputBuy{in.id, qty};
-          pick_lim = lim;
-        }
-      }
-    if (pick) {
-      Trace(fmt::format("FIRST_RP buy input {} x{} @ {}", pick->id, pick->qty,
-                        pick_lim));
-      IssueTrade(f, world, f.Buy(pick->id, pick->qty, pick_lim),
-                 "buy first-RP input");
+    if (!r)
       return;
+
+    // BATCH the whole first-RP kit in ONE tick (sell raws to raise granite, then
+    // buy inputs), every order sized off a LOCAL running granite estimate.
+    //
+    // The old code issued ONE trade per tick off STALE world.FactoryHolding. Two
+    // problems compounded: (a) between ticks the /update stream stalls — an idle
+    // factory plus energy-dead miners stream nothing, so the next Tick only
+    // arrives on the ~12 s reconnect watchdog; (b) the stale holdings over-sized
+    // every order, so the server bounced them with "kNotEnoughResources" (83 buy
+    // + 81 sell rejects in one run = ~21 s wasted assembling the first RP). One
+    // batch off a local estimate fills the kit in ~one round-trip instead.
+    long granite = world.FactoryHolding(currency_);
+
+    // Worst-case granite the still-missing inputs cost at our buy limits.
+    long need_granite = 0;
+    for (const auto &in : r->inputs) {
+      int need = in.amount - world.FactoryHolding(in.id);
+      if (need > 0)
+        need_granite += (long)need * BuyLimit(in.id);
     }
-    // Nothing buyable (unaffordable, or no live ask liquidity) → top up granite
-    // by selling a spare raw into live bids, sized to bid liquidity (no escrow).
-    if (auto s = RawToSell(world)) {
-      Trace(fmt::format("FIRST_RP sell raw {} x{} for granite", s->id, s->qty));
-      IssueTrade(f, world, f.Sell(s->id, s->qty, SellLimit(s->id)),
-                 "sell raw for granite");
-      return;
+
+    // (1) RAISE granite: sell spare raws, each sized to min(held, live bid
+    // liquidity) so the order FULLY fills now and we never oversell a stale-high
+    // cargo (the old per-raw oversell → kNotEnoughResources). Credit the estimate
+    // at the (conservative) sell limit — the fill price is the bid, which is ≥
+    // that, so the real proceeds are ≥ what we count. Defer vibranium (funds
+    // factory/scout builds); only dip into it if the kit is still uncovered.
+    auto sell_raw = [&](const auto &c) {
+      if (c.id == currency_ || c.amount <= 0 || config_.RecipeOf(c.id))
+        return; // skip granite + crafted intermediates
+      int lim = SellLimit(c.id);
+      int qty = FillableSellQty(c.id, lim, c.amount); // ≤ held, ≤ bid liquidity
+      if (qty <= 0)
+        return;
+      IssueTrade(f, world, f.Sell(c.id, qty, lim), "sell raw for granite");
+      granite += (long)qty * lim; // conservative: real proceeds ≥ this
+    };
+    for (const auto &c : world.factory_cargo) {
+      if (granite >= need_granite)
+        break;
+      if (c.id == vib_id_)
+        continue; // defer vibranium
+      sell_raw(c);
     }
-    // Nothing to buy AND nothing to sell → genuinely waiting on miners. The
-    // trace tells buggy-from-stalled apart: a healthy /trades book here with
-    // askqty<=0 means the strategy thread reads an empty book (wiring), not us.
-    Trace(fmt::format("FIRST_RP wait: granite={}, no buyable input, no sellable "
-                      "raw (steel ask={}, askqty={})",
-                      granite, AskPrice(steel_id_).value_or(-1),
-                      market_ ? market_->AskQtyUpTo(steel_id_, BuyLimit(steel_id_))
-                              : -1));
+    if (granite < need_granite) // still short → dip into vibranium last
+      for (const auto &c : world.factory_cargo)
+        if (c.id == vib_id_)
+          sell_raw(c);
+
+    // (2) SPEND granite: buy every still-missing input, sized to min(need,
+    // fillable ask liquidity, affordable from the running estimate). Debit each
+    // buy so a later buy never over-commits granite an earlier buy already spent.
+    // Our local granite ≤ the server's (we credit sells at the bid-undercutting
+    // sell limit and debit buys at the ask-crossing buy limit), so a buy sized to
+    // granite/lim is always affordable on the server — no kNotEnoughResources.
+    bool issued_buy = false;
+    for (const auto &in : r->inputs) {
+      int need = in.amount - world.FactoryHolding(in.id);
+      if (need <= 0)
+        continue;
+      int lim = BuyLimit(in.id);
+      if (lim <= 0)
+        continue;
+      long qty =
+          std::min<long>({need, FillableBuyQty(in.id, lim, need), granite / lim});
+      if (qty <= 0)
+        continue;
+      IssueTrade(f, world, f.Buy(in.id, (int)qty, lim), "buy first-RP input");
+      granite -= qty * lim;
+      issued_buy = true;
+    }
+
+    if (!issued_buy)
+      // Nothing buyable this tick (kit unaffordable AND no raw to sell yet) →
+      // genuinely waiting on miners. A healthy /trades book here with askqty<=0
+      // means the strategy thread reads an empty book (wiring), not us.
+      Trace(fmt::format("FIRST_RP wait: granite={}, need={}, no buyable input "
+                        "(steel ask={}, askqty={})",
+                        granite, need_granite, AskPrice(steel_id_).value_or(-1),
+                        market_ ? market_->AskQtyUpTo(steel_id_, BuyLimit(steel_id_))
+                                : -1));
   }
 
   void FactorySell(World &world, Bot &f) {
@@ -301,6 +435,24 @@ private:
       granite -= qty * lim; // worst-case debit (real fill ≤ this)
       issued = true;
     }
+    // Parallel: also buy the 2nd factory's build cost (Vib + Adam) from the
+    // windfall — funded by the market, never 3-4 mining sweeps. Bought as surplus
+    // here so the FINAL build never robs a rocket input.
+    if (parallel_)
+      for (const auto &c : config_.BuildCost(json::Variant::kFactoryBot)) {
+        int need = c.amount - world.FactoryHolding(c.id);
+        if (need <= 0)
+          continue;
+        int lim = BuyLimit(c.id);
+        if (lim <= 0)
+          continue;
+        int qty = std::min({need, FillableBuyQty(c.id, lim, need), granite / lim});
+        if (qty <= 0)
+          continue;
+        IssueTrade(f, world, f.Buy(c.id, qty, lim), "buy 2nd-factory cost");
+        granite -= qty * lim;
+        issued = true;
+      }
     if (!issued)
       Trace(fmt::format("BUY_INPUTS wait: granite={}, no affordable/fillable input "
                         "(steel askqty={})",
@@ -353,13 +505,152 @@ private:
     // 32767 granite hold before the dump cross floors regen at 0. Funded by the
     // extra Steel pre-bought in BUY_INPUTS, and CanBuildCapBot reserves the full
     // remaining RP kit so a scout never robs a craft.
+    // Parallel: build ONE 2nd factory from genuine surplus (it keeps a full solo
+    // kit + the bought build cost), so it never starves the assembler's own crafts.
+    if (parallel_ && BuildSecondFactoryIfReady(world, f))
+      return;
     if (cap_bots_built_ < cap_bots_ && CanBuildCapBot(world)) {
       IssueJob(f, world, f.BuildBot(json::Variant::kScoutBot), "build cap scout");
       ++cap_bots_built_;
       return;
     }
-    if (HasInputsFor(world, 1) && CanCraftRp(world))
+    if (HasInputsFor(world, 1) && CanCraftRp(world)) {
       IssueJob(f, world, f.Craft(rp_recipe_), "craft rocket part");
+      return;
+    }
+    // Not crafting this tick (banking energy, or kit momentarily short) → spend the
+    // idle slot pushing surplus inputs to factory-2 (a transfer is cheap energy).
+    if (parallel_)
+      PushInputsToSecondFactory(world, f);
+  }
+
+  // The non-assembler factory's id (0 if we have none yet).
+  BotId SecondFactoryId(const World &world) const {
+    for (BotId id : world.factory_ids)
+      if (id != world.assembler_id)
+        return id;
+    return 0;
+  }
+  static int HeldInCargo(const BotState &st, ResourceId id) {
+    for (const auto &c : st.cargo)
+      if (c.id == id)
+        return c.amount;
+    return 0;
+  }
+  bool HasKit(const BotState &s2) const {
+    const json::CraftRecipe *r = config_.RecipeOf(rp_id_);
+    if (!r)
+      return false;
+    for (const auto &in : r->inputs)
+      if (HeldInCargo(s2, in.id) < in.amount)
+        return false;
+    return true;
+  }
+
+  // Build the 2nd factory only from genuine surplus: the assembler must already
+  // hold a FULL remaining-RP kit (so it can still finish 20 solo) PLUS the bought
+  // factory cost, and have the build energy. Returns true if a build was issued.
+  bool BuildSecondFactoryIfReady(World &world, Bot &f) {
+    if ((int)world.factory_ids.size() >= 2)
+      return false; // already built
+    if (FactoryEnergy(world) <
+        detail::BuildEnergyOf(world, json::Variant::kFactoryBot))
+      return false;
+    int crafts_left = win_target_ - world.FactoryHolding(rp_id_);
+    if (const json::CraftRecipe *r = config_.RecipeOf(rp_id_))
+      for (const auto &in : r->inputs)
+        if (world.FactoryHolding(in.id) < in.amount * std::max(0, crafts_left))
+          return false; // not even a full solo kit — don't divert to a build
+    for (const auto &c : config_.BuildCost(json::Variant::kFactoryBot))
+      if (world.FactoryHolding(c.id) < c.amount)
+        return false; // can't afford the factory cost
+    IssueJob(f, world, f.BuildBot(json::Variant::kFactoryBot), "build 2nd factory");
+    return true;
+  }
+
+  // Push one input chunk the assembler holds in SURPLUS (beyond its own full
+  // remaining kit) to factory-2, keeping ~kF2BatchRockets kits staged there.
+  // Returns true if a transfer was issued. Adjacency-gated; if factory-2 spawned
+  // out of transfer range this no-ops and the assembler simply finishes solo.
+  bool PushInputsToSecondFactory(World &world, Bot &f) {
+    BotId f2 = SecondFactoryId(world);
+    if (f2 == 0)
+      return false;
+    auto it2 = world.our_bots.find(f2);
+    if (it2 == world.our_bots.end())
+      return false;
+    const BotState &s2 = it2->second;
+    if (!detail::WithinDist(world.factory_pos, s2.position,
+                            world.config().action_transfer_max_distance))
+      return false; // not adjacent → solo fallback
+    if (FactoryEnergy(world) < world.config().action_transfer_energy_per_interval)
+      return false;
+    const json::CraftRecipe *r = config_.RecipeOf(rp_id_);
+    if (!r)
+      return false;
+    int crafts_left = win_target_ - world.FactoryHolding(rp_id_);
+    int xfer = world.config().action_transfer_amount_per_interval;
+    for (const auto &in : r->inputs) {
+      int reserve = in.amount * std::max(0, crafts_left); // assembler's own need
+      int surplus = world.FactoryHolding(in.id) - reserve;
+      if (surplus <= 0)
+        continue;
+      int want = in.amount * kF2BatchRockets;
+      int have2 = HeldInCargo(s2, in.id);
+      if (have2 >= want)
+        continue;
+      int amt = std::min({surplus, want - have2, xfer});
+      if (amt <= 0)
+        continue;
+      IssueJob(f, world,
+               f.Transfer(f2, s2.position.x, s2.position.y, in.id, amt),
+               "push input to factory-2");
+      return true;
+    }
+    return false;
+  }
+
+  // Drive the 2nd factory: ship finished RPs home to the assembler, else craft an
+  // RP from its staged kit. Pure upside — it only ever holds surplus inputs, so a
+  // stall here never blocks the assembler's solo path to 20.
+  void DriveSecondFactory(World &world,
+                          std::unordered_map<BotId, Bot *> &actors) {
+    BotId f2 = SecondFactoryId(world);
+    if (f2 == 0)
+      return;
+    auto sit = world.our_bots.find(f2);
+    if (sit == world.our_bots.end() || sit->second.job_id != 0 ||
+        sit->second.server_busy || OnCooldown(f2, world))
+      return;
+    auto ait = actors.find(f2);
+    if (ait == actors.end())
+      return;
+    Bot &g = *ait->second;
+    const BotState &s2 = sit->second;
+    int xfer = world.config().action_transfer_amount_per_interval;
+    // 1. Ship finished Rocket Parts back to the assembler (cargo doesn't pool — the
+    //    win counts only the assembler's hold).
+    int rp = HeldInCargo(s2, rp_id_);
+    if (rp > 0) {
+      auto ita = world.our_bots.find(world.assembler_id);
+      if (ita != world.our_bots.end() &&
+          detail::WithinDist(s2.position, ita->second.position,
+                             world.config().action_transfer_max_distance)) {
+        int amt = std::min(rp, xfer);
+        IssueJob(g, world,
+                 g.Transfer(world.assembler_id, ita->second.position.x,
+                            ita->second.position.y, rp_id_, amt),
+                 "factory-2 ship RP");
+        return;
+      }
+    }
+    // 2. Craft an RP from the staged kit.
+    if (rp_recipe_ >= 0 && HasKit(s2) &&
+        s2.energy >= config_.craft_recipes[rp_recipe_].craft_energy) {
+      IssueJob(g, world, g.Craft(rp_recipe_), "factory-2 craft RP");
+      return;
+    }
+    // else: wait for the assembler to push more inputs.
   }
 
   // A cap scout is buildable only when the factory can spare the build energy AND
@@ -865,6 +1156,9 @@ private:
   static constexpr int kTierBuyCap = 150;            // MM units/refresh
   static constexpr int kDumpBuffer = 50;             // granite left after dump
   static constexpr uint64_t kTradeCooldown = 1;      // updates between trades
+  static constexpr int kFollowRadius = 3;            // settle radius for RAMP follow
+  static constexpr int kEnemyPush = 4;               // tiles to bias away from rivals
+  static constexpr int kF2BatchRockets = 4;          // input batch staged at factory-2
 
   json::MapConfig config_;
   json::TradeConfig trade_;
@@ -889,6 +1183,8 @@ private:
   int input_multiple_{1}; // MVP: buy exactly the quota; BT_INPUT_MULTIPLE>1 adds
                           // theft redundancy (e.g. 2 = inputs for 40 RP).
   int target_miners_{3};
+  bool factory_follow_{true}; // RAMP: walk the factory to the mining centroid
+  bool parallel_{false};      // BT_PARALLEL: 2nd factory parallelises FINAL crafts
   int cap_bots_{2};        // scouts built in FINAL to raise the holding cap
   int cap_bots_built_{0};
 
