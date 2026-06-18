@@ -369,8 +369,8 @@ Only factory bots can build. The `variant` field selects the bot type to build. 
 | `kFactoryBot` | 1000 |
 | `kAdvancedMinerBot` | 1000 |
 | `kHaulerBot` | 1000 |
-| `kScoutBot` | 500 |
-| `kDisruptorBot` | 500 |
+| `kScoutBot` | 400 |
+| `kDisruptorBot` | 400 |
 
 ### Craft
 

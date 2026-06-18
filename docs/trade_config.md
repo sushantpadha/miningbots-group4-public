@@ -1,10 +1,10 @@
 # Live Trade Config Snapshot
 
-Created: 2026-06-18 07:38:17 UTC.
+Created: 2026-06-18 08:00:17 UTC.
 
 Source: `GET http://trainers.tnkr.be:35004/trade_config`.
 
-Current game list at pull time: `GET http://trainers.tnkr.be:35004/games` returned game `4219588661` as `kNotStarted` with 0 players.
+Current game list at pull time: `GET http://trainers.tnkr.be:35004/games` returned game `4219588661` as `kOpen` with 0 players.
 
 This snapshot is the current authoritative handoff data. Regenerate when server restarts or market balance changes. Trust live `/trade_config` over this snapshot. Pair with [game.md](game.md) for trading rules and [map_config.md](map_config.md) for resource ids.
 
@@ -49,7 +49,7 @@ Holdings include all team cargo, including granite, plus escrowed resources in r
 
 ## Trades Websocket
 
-`/trades` publishes public market snapshots and market events. In the current server behavior, events are published when orders are created, cancelled, and filled. Use `/update` bot cargo as the authority for your own holdings.
+`/trades` publishes public market snapshots and market events. In the current server behavior, events are published when orders are created, cancelled, and filled. Create/cancel events identify the public order, not the owning team. Use `/update` bot cargo as the authority for your own holdings.
 
 ## Raw JSON
 

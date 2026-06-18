@@ -98,17 +98,17 @@ CFG = {
         "kMiningBot":        [{"id": 1, "amount": 50}],
         "kFactoryBot":       [{"id": 1, "amount": 400}, {"id": 2, "amount": 50}],
         "kAdvancedMinerBot": [{"id": 6, "amount": 10}, {"id": 8, "amount": 10}],
-        "kHaulerBot":        [{"id": 6, "amount": 10}, {"id": 7, "amount": 5}],
-        "kScoutBot":         [{"id": 6, "amount": 4}],
-        "kDisruptorBot":     [{"id": 6, "amount": 4}, {"id": 7, "amount": 2}],
+        "kHaulerBot":        [{"id": 6, "amount": 6}, {"id": 7, "amount": 2}],
+        "kScoutBot":         [{"id": 6, "amount": 2}],
+        "kDisruptorBot":     [{"id": 6, "amount": 2}, {"id": 7, "amount": 1}],
     },
     "variant_configs": [
         {"variant": "kFactoryBot",       "cargo_capacity": -1,   "speed_multiplier": 1.0, "can_mine": False, "can_mine_tier2": False, "scan_radius": 0, "scan_max_distance": 0,  "buff_radius": 0, "mine_speed_multiplier": 1.0, "blast_radius": 0, "aim_radius": 0, "build_energy": 0,    "build_time": 0},
-        {"variant": "kMiningBot",        "cargo_capacity": 100,  "speed_multiplier": 1.0, "can_mine": True,  "can_mine_tier2": False, "scan_radius": 2, "scan_max_distance": 7,  "buff_radius": 0, "mine_speed_multiplier": 1.0, "blast_radius": 0, "aim_radius": 0, "build_energy": 0,    "build_time": 0},
-        {"variant": "kAdvancedMinerBot", "cargo_capacity": 100,  "speed_multiplier": 1.0, "can_mine": True,  "can_mine_tier2": True,  "scan_radius": 2, "scan_max_distance": 7,  "buff_radius": 0, "mine_speed_multiplier": 1.0, "blast_radius": 0, "aim_radius": 0, "build_energy": 1000, "build_time": 1024000},
+        {"variant": "kMiningBot",        "cargo_capacity": 50,   "speed_multiplier": 1.0, "can_mine": True,  "can_mine_tier2": False, "scan_radius": 2, "scan_max_distance": 7,  "buff_radius": 0, "mine_speed_multiplier": 1.0, "blast_radius": 0, "aim_radius": 0, "build_energy": 0,    "build_time": 0},
+        {"variant": "kAdvancedMinerBot", "cargo_capacity": 50,   "speed_multiplier": 1.0, "can_mine": True,  "can_mine_tier2": True,  "scan_radius": 2, "scan_max_distance": 7,  "buff_radius": 0, "mine_speed_multiplier": 1.0, "blast_radius": 0, "aim_radius": 0, "build_energy": 0,    "build_time": 0},
         {"variant": "kHaulerBot",        "cargo_capacity": 2000, "speed_multiplier": 1.0, "can_mine": False, "can_mine_tier2": False, "scan_radius": 0, "scan_max_distance": 0,  "buff_radius": 0, "mine_speed_multiplier": 1.0, "blast_radius": 0, "aim_radius": 0, "build_energy": 1500, "build_time": 1500000},
-        {"variant": "kScoutBot",         "cargo_capacity": 0,    "speed_multiplier": 2.0, "can_mine": False, "can_mine_tier2": False, "scan_radius": 4, "scan_max_distance": 15, "buff_radius": 2, "mine_speed_multiplier": 2.0, "blast_radius": 0, "aim_radius": 0, "build_energy": 500,  "build_time": 800000},
-        {"variant": "kDisruptorBot",     "cargo_capacity": 0,    "speed_multiplier": 2.0, "can_mine": False, "can_mine_tier2": False, "scan_radius": 0, "scan_max_distance": 0,  "buff_radius": 0, "mine_speed_multiplier": 1.0, "blast_radius": 3, "aim_radius": 3, "build_energy": 400,  "build_time": 1000000},
+        {"variant": "kScoutBot",         "cargo_capacity": 5,    "speed_multiplier": 2.0, "can_mine": False, "can_mine_tier2": False, "scan_radius": 4, "scan_max_distance": 15, "buff_radius": 5, "mine_speed_multiplier": 2.0, "blast_radius": 0, "aim_radius": 0, "build_energy": 400,  "build_time": 0},
+        {"variant": "kDisruptorBot",     "cargo_capacity": 0,    "speed_multiplier": 2.0, "can_mine": False, "can_mine_tier2": False, "scan_radius": 0, "scan_max_distance": 0,  "buff_radius": 0, "mine_speed_multiplier": 1.0, "blast_radius": 5, "aim_radius": 3, "build_energy": 400,  "build_time": 0},
     ],
 }
 VCFG = {v["variant"]: v for v in CFG["variant_configs"]}
@@ -631,6 +631,10 @@ def queue_trade_event(rid, side, qty, price):
         trade_events.append({"resource_id": rid, "side": side, "quantity": qty,
                              "price_per_unit": price, "time_stamp": NOW()})
 
+def queue_order_event(event_type, order):
+    trade_events.append({"event_type": event_type, "order": order_view(order),
+                         "time_stamp": NOW()})
+
 def clean_order(oid):
     if oid in orders and orders[oid]["quantity"] <= 0:
         orders.pop(oid, None)
@@ -783,6 +787,7 @@ async def h_buy(req):
     if incoming["quantity"] > 0:
         oid = incoming["id"] = new_order_id()
         orders[oid] = incoming
+        queue_order_event("order_created", incoming)
     else:
         b.cargo[0] = b.cargo.get(0, 0) + incoming["escrow"]
     push_bot(b)
@@ -808,6 +813,7 @@ async def h_sell(req):
     if incoming["quantity"] > 0:
         oid = incoming["id"] = new_order_id()
         orders[oid] = incoming
+        queue_order_event("order_created", incoming)
     else:
         b.cargo[rid] = b.cargo.get(rid, 0) + incoming["escrow_res"]
     push_bot(b)
@@ -821,6 +827,7 @@ async def h_cancel(req):
     o = orders.get(oid)
     if not o: return ERR("kInvalidOrderId")
     if o["player_id"] != p.id: return ERR("kNotYourOrder")
+    queue_order_event("order_cancelled", o)
     b = bots.get(o["bot_id"])
     if b:  # refund escrow to the owning factory
         if o["side"] == "bid":

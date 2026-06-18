@@ -293,7 +293,7 @@ After connecting, send a text frame containing:
 }
 ```
 
-**Market event** — sent when public market activity occurs. Current servers publish order creation, order cancellation, and fills. Fill events look like:
+**Market event** — sent when public market activity occurs. Current servers publish order creation, order cancellation, and fills. Create/cancel events identify the public order, not the owning team. Fill events look like:
 
 ```json
 {

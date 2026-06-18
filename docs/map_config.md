@@ -1,6 +1,6 @@
 # Live Map Config Snapshot
 
-Created: 2026-06-18 07:38:17 UTC.
+Created: 2026-06-18 08:00:17 UTC.
 
 Source: `GET http://trainers.tnkr.be:35004/map_config?game_id=4219588661`.
 
@@ -80,6 +80,6 @@ Raw for win: 540 Granite, 300 Vibranium, 200 Adamantite, 80 Unobtanium, 800 Copp
 
 Build energy: global 1000, except Scout and Disruptor 400 (was 500). Build time: instant for variants with override 0.
 
-Note: current live map data says Hauler costs `6 Steel + 2 Circuit` (`id=7`), not Copper.
+Note: current live map data says Hauler costs `6 Steel + 2 Circuit` (`id=7`). If a balance note says Copper, that conflicts with `/map_config`; trust `/map_config`.
 
 Initial resources in config: ids `1`, `2`.
