@@ -20,6 +20,7 @@
 #include "json/join_game_request.h"
 #include "json/join_game_response.h"
 #include "json/map_config.h"
+#include "json/trade_config.h"
 #include "json/game_info.h"
 
 #include "json/player_request.h"
@@ -300,12 +301,21 @@ int main(int argc, char ** argv) {
   miningbots::client::Player* player;
   std::vector<miningbots::client::Bot> bots;
   miningbots::client::Strategy* strategy_ptr = nullptr;
+  // Steady-clock ms of the last ws Message — fed by the callback, watched by the
+  // main-thread stall watchdog below.
+  auto steady_ms = [] {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+  };
+  std::atomic<long long> last_ws_ms{0};
   // ok you can modify anything below until I say so
   // TODO currently only works with one player. good enough
   ix::OnMessageCallback websocket_message_callback =
       ([&hostname, &port, &server_api, &player,&user_data,
-        &bots, &strategy_ptr](const ix::WebSocketMessagePtr &message) {
+        &bots, &strategy_ptr, &last_ws_ms, &steady_ms](const ix::WebSocketMessagePtr &message) {
         if (message->type == ix::WebSocketMessageType::Message) {
+          last_ws_ms.store(steady_ms()); // feed the stall watchdog
 
           SPDLOG_INFO("       received ws:{}", message->str);
           if (message->str.starts_with("{\"err")) {
@@ -403,6 +413,20 @@ int main(int argc, char ** argv) {
   miningbots::json::MapConfig map_config=ReadJson<miningbots::json::MapConfig>(response_text);
   //SPDLOG_INFO("          map config for game {}: {}", game_id, response_text);
 
+  // Run 3: load market rules. Tolerate a Run-2 server (no /trade_config) by
+  // falling back to defaults (trading simply won't be used).
+  miningbots::json::TradeConfig trade_config{};
+  {
+    std::string tc_text = server_api.send_trade_config_request();
+    if (!tc_text.empty() && tc_text.find("market_") != std::string::npos) {
+      auto parsed = glz::read_json<miningbots::json::TradeConfig>(tc_text);
+      if (parsed) trade_config = parsed.value();
+      SPDLOG_INFO("          trade_config loaded: {}", tc_text);
+    } else {
+      SPDLOG_INFO("          no /trade_config (Run 2 server) — trading disabled");
+    }
+  }
+
   std::string player_config_path=config_path + "player_config.json";
   SPDLOG_INFO(args.pconf);
   if(args.pconf!="!")player_config_path=args.pconf;
@@ -414,7 +438,7 @@ int main(int argc, char ** argv) {
   std::string player_name=player_config.player_name;
   miningbots::client::Player player_obj(&server_api,game_id,player_key,player_name);
   player=&player_obj;
-  miningbots::client::Strategy strategy_obj(&server_api, map_config);
+  miningbots::client::Strategy strategy_obj(&server_api, map_config, trade_config);
   strategy_ptr = &strategy_obj;
   auto player_id_1=player->player_id_;
   SPDLOG_INFO("          Received player_id: {} for {}", player_id_1,
@@ -424,6 +448,32 @@ int main(int argc, char ** argv) {
   // dont worry about this line. it creates the websocket connection. for some reason the connection can't be created in SubscribeWebSocket.
   DECLARE_PLAYER_CONNECTION(player_obj,server_api,websocket_message_callback);
   
-  // all the processing happens in the websocket handlers.
-  while(true){}
+  // All the processing happens on the websocket callback thread; this main
+  // thread just needs to stay alive. SLEEP rather than spin — a busy
+  // `while(true){}` pins a whole CPU core at 100%, and with several clients
+  // running it starves the very websocket threads doing the work (updates
+  // arrive slower and slower until the client appears to hang).
+  //
+  // It also runs a STALL WATCHDOG. The server periodically goes silent — it
+  // stops sending tick updates with no Close frame — so ix-websocket's
+  // auto-reconnect never triggers and the bot sits idle for the rest of the
+  // game. Updates normally arrive ~10+/s, so >kStallMs of silence (after the
+  // first update has been seen) means the stream is dead: force a reconnect,
+  // which re-subscribes and resumes the feed if the server is still alive.
+  const long long kStallMs = 12000;
+  long long last_reconnect_ms = 0;
+  while (true) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    long long last = last_ws_ms.load();
+    if (last == 0)
+      continue; // no update yet — still subscribing
+    long long now = steady_ms();
+    if (now - last > kStallMs && now - last_reconnect_ms > kStallMs) {
+      SPDLOG_WARN("stall watchdog: no ws update for {}ms — reconnecting",
+                  now - last);
+      _player_websocket.Reconnect();
+      last_reconnect_ms = now;
+      last_ws_ms.store(now); // grace period before the next reconnect attempt
+    }
+  }
 }

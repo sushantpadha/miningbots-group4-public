@@ -19,6 +19,13 @@ public:
              const ix::OnProgressCallback &onProgressCallback = nullptr);
   cpr::Response sendGet(cpr::Url &&url, cpr::Parameters &&parameters);
 
+  // Force a fresh websocket session. The server can go SILENT (stop sending
+  // updates) without ever sending a Close frame, so ix-websocket's built-in
+  // auto-reconnect never fires. A watchdog calls this after N seconds of silence
+  // — stop() then start() tears down the dead socket and reconnects, and the
+  // Open handler re-subscribes (the server keeps no subscription across sessions).
+  void Reconnect();
+
 private:
   std::string hostname_;
   int port_;

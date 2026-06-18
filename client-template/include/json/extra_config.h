@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../base_types.h"
+#include "base_types.h"
 #include "json/resource_chunk.h"
 #include "json/resource_config.h"
 #include "json/terrain_config.h"

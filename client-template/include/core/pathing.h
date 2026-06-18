@@ -41,6 +41,7 @@ struct Nav {
 };
 
 struct MovementPlan {
+  json::Position plan_start{0, 0}; // bot position when plan was built
   std::vector<json::Position> segments;
   size_t next_segment_idx{0};
 
@@ -48,13 +49,23 @@ struct MovementPlan {
   bool complete() const { return next_segment_idx >= segments.size(); }
   json::Position next() const { return segments[next_segment_idx]; }
   json::Position destination() const { return segments.back(); }
+
+  // Start tile of the segment currently executing (accurate even when
+  // state.position is stale after a mid-move cancellation).
+  json::Position current_segment_start() const {
+    return next_segment_idx == 0 ? plan_start : segments[next_segment_idx - 1];
+  }
 };
 
 // allow_dig: treat known blocked-but-mineable tiles as passable (dig-through
 // routing). The first such tile on a reconstructed path is what the commander
 // mines to open an enclosure. Map boundaries are never passable.
+// conservative: treat unknown tiles as blocked (only route through known
+// traversable terrain). Use as a first pass; fall back to optimistic if no
+// path found. Prevents bots from speculatively routing into unmapped walls.
 inline Nav Bfs(json::Position start, const World &world, bool allow_dig = false,
-               const std::unordered_set<json::Position> *extra_walls = nullptr) {
+               const std::unordered_set<json::Position> *extra_walls = nullptr,
+               bool conservative = false) {
   Nav nav;
   nav.start = start;
   nav.dist[start] = 0;
@@ -66,6 +77,8 @@ inline Nav Bfs(json::Position start, const World &world, bool allow_dig = false,
       return false;
     if (world.IsBlocked(p))
       return allow_dig && world.IsDiggable(p);
+    if (conservative && !world.IsKnown(p))
+      return false; // don't speculatively route through unmapped tiles
     return true;
   };
   while (!frontier.empty()) {
@@ -87,6 +100,19 @@ inline Nav Bfs(json::Position start, const World &world, bool allow_dig = false,
     frontier.swap(next);
   }
   return nav;
+}
+
+// Two-pass BFS: conservative (known terrain only) first, optimistic fallback.
+// Call sites use this instead of raw Bfs() so bots don't speculatively path
+// through unknown walls unless there is truly no known-terrain route.
+inline Nav BfsTwoPass(json::Position start, const World &world,
+                      bool allow_dig = false,
+                      const std::unordered_set<json::Position> *extra_walls = nullptr) {
+  Nav conservative = Bfs(start, world, allow_dig, extra_walls, /*conservative=*/true);
+  // If any non-start tile was reached the conservative route is usable.
+  if (conservative.dist.size() > 1)
+    return conservative;
+  return Bfs(start, world, allow_dig, extra_walls, /*conservative=*/false);
 }
 
 // 8-connected Bresenham line from `from` to `to`, excluding `from`.
@@ -139,6 +165,7 @@ ReconstructPath(const Nav &nav, json::Position goal) {
 inline MovementPlan BuildMovementPlan(const Nav &nav, json::Position goal,
                                       const World &world) {
   MovementPlan plan;
+  plan.plan_start = nav.start;
   std::vector<json::Position> path = ReconstructPath(nav, goal);
   if (path.empty())
     return plan;

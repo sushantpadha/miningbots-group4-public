@@ -4,6 +4,7 @@
 #include "spdlog/fmt/bundled/core.h"
 #include <cpr/cpr.h>
 #include "base_client/server_http_library.h"
+#include "base_client/trade_breaker.h"
 
 namespace miningbots::client {
     Server::Server(std::string hostname,unsigned int port,bool security){
@@ -74,7 +75,23 @@ namespace miningbots::client {
             cpr::Parameters{
                 {"request", json_str},
             });
-        return response.text;    
+        return response.text;
+    }
+    std::string Server::send_craft_request(std::string json_str){
+        auto response = cpr::Post(cpr::Url{fmt::format("{}://{}:{}/craft", protocol_, hostname_, port_)},
+            cpr::Header{{"Content-Type", "application/json"}},
+            cpr::Parameters{
+                {"request", json_str},
+            });
+        return response.text;
+    }
+    std::string Server::send_explode_request(std::string json_str){
+        auto response = cpr::Post(cpr::Url{fmt::format("{}://{}:{}/explode", protocol_, hostname_, port_)},
+            cpr::Header{{"Content-Type", "application/json"}},
+            cpr::Parameters{
+                {"request", json_str},
+            });
+        return response.text;
     }
     std::string Server::send_transfer_request(std::string json_str){
         auto response = cpr::Post(cpr::Url{fmt::format("{}://{}:{}/transfer", protocol_, hostname_, port_)},
@@ -90,6 +107,49 @@ namespace miningbots::client {
             cpr::Parameters{
                 {"game_id", game_id},
             });
-        return response.text;    
+        return response.text;
+    }
+    // Trade endpoints get a hard timeout: they run on the websocket callback
+    // thread, and a Run-3 market endpoint that hangs / 404s on the real server
+    // would otherwise block that thread forever and FREEZE the bot (observed in
+    // live Run-3 games). A timeout makes a dead market a no-op, not a hang.
+    std::string Server::send_trade_config_request(){
+        auto response = cpr::Get(cpr::Url{fmt::format("{}://{}:{}/trade_config", protocol_, hostname_, port_)},
+            cpr::Header{{"Content-Type", "application/json"}},
+            cpr::Timeout{2000});
+        return response.text;
+    }
+    std::string Server::send_buy_request(std::string json_str){
+        if (miningbots::TradeBreaker::Dead()) return ""; // market dead — fail fast
+        auto response = cpr::Post(cpr::Url{fmt::format("{}://{}:{}/buy", protocol_, hostname_, port_)},
+            cpr::Header{{"Content-Type", "application/json"}},
+            cpr::Parameters{
+                {"request", json_str},
+            },
+            cpr::Timeout{1500});
+        if (response.text.empty()) miningbots::TradeBreaker::Fail();
+        else miningbots::TradeBreaker::Ok();
+        return response.text;
+    }
+    std::string Server::send_sell_request(std::string json_str){
+        if (miningbots::TradeBreaker::Dead()) return "";
+        auto response = cpr::Post(cpr::Url{fmt::format("{}://{}:{}/sell", protocol_, hostname_, port_)},
+            cpr::Header{{"Content-Type", "application/json"}},
+            cpr::Parameters{
+                {"request", json_str},
+            },
+            cpr::Timeout{1500});
+        if (response.text.empty()) miningbots::TradeBreaker::Fail();
+        else miningbots::TradeBreaker::Ok();
+        return response.text;
+    }
+    std::string Server::send_cancel_order_request(std::string json_str){
+        auto response = cpr::Post(cpr::Url{fmt::format("{}://{}:{}/cancel_order", protocol_, hostname_, port_)},
+            cpr::Header{{"Content-Type", "application/json"}},
+            cpr::Parameters{
+                {"request", json_str},
+            },
+            cpr::Timeout{1500});
+        return response.text;
     }
 }

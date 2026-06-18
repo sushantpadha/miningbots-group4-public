@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../base_types.h"
+#include "base_types.h"
 #include "action.h"
 #include "job_status.h"
 #include "position.h"

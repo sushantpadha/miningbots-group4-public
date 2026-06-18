@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../base_types.h"
+#include "base_types.h"
 #include "player_update.h"
 
 namespace miningbots::json {

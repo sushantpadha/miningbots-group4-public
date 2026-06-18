@@ -54,6 +54,13 @@ Connection::Connection(bool security, std::string hostname, const int port,
 
 Connection::~Connection() { websocket_.stop(); }
 
+void Connection::Reconnect() {
+  SPDLOG_WARN("Connection::Reconnect — restarting websocket {}:{}", hostname_,
+              port_);
+  websocket_.stop();
+  websocket_.start(); // Open callback re-subscribes
+}
+
 ix::WebSocketSendInfo
 Connection::sendWSText(std::string const &text,
                        const ix::OnProgressCallback &on_progress_callback) {

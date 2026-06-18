@@ -173,9 +173,9 @@ Each variant has its own build cost, energy, and build time. Look up build costs
 | Mining Bot | 50 Vibranium | 1000 | 1024000 us |
 | Factory Bot | 400 Vibranium + 50 Adamantite | 1000 | 1024000 us |
 | Advanced Miner | 10 Steel + 10 Composite | 1000 | 1024000 us |
-| Hauler | 10 Steel + 5 Circuit | 1500 | 1500000 us |
-| Scout | 4 Steel | 500 | 800000 us |
-| Disruptor | 4 Steel + 2 Circuit | 400 | 1000000 us |
+| Hauler | 6 Steel + 2 Circuit | 1000 | instant |
+| Scout | 2 Steel | 400 | instant |
+| Disruptor | 2 Steel + 1 Circuit | 400 | instant |
 
 Specialized bot build costs use intermediates (Steel, Circuit, Composite), so you must craft those before building.
 
@@ -251,15 +251,15 @@ The `/map_config` response now includes additional fields. A trimmed example of 
     "kMiningBot": [{ "id": 1, "amount": 50 }],
     "kFactoryBot": [{ "id": 1, "amount": 400 }, { "id": 2, "amount": 50 }],
     "kAdvancedMinerBot": [{ "id": 6, "amount": 10 }, { "id": 8, "amount": 10 }],
-    "kHaulerBot": [{ "id": 6, "amount": 10 }, { "id": 7, "amount": 5 }],
-    "kScoutBot": [{ "id": 6, "amount": 4 }],
-    "kDisruptorBot": [{ "id": 6, "amount": 4 }, { "id": 7, "amount": 2 }]
+    "kHaulerBot": [{ "id": 6, "amount": 6 }, { "id": 7, "amount": 2 }],
+    "kScoutBot": [{ "id": 6, "amount": 2 }],
+    "kDisruptorBot": [{ "id": 6, "amount": 2 }, { "id": 7, "amount": 1 }]
   },
 
   "variant_configs": [                // Per-variant stats.
     {
       "variant": "kMiningBot",
-      "cargo_capacity": 100,
+      "cargo_capacity": 50,
       "speed_multiplier": 1.0,
       "can_mine": true,
       "can_mine_tier2": false,
@@ -295,7 +295,7 @@ These are in addition to the error codes listed in the initial participant pack.
 Victory is no longer about mining speed alone. You need a supply chain:
 
 1. **Mine** raw resources across six types, including tier-2 Silicon which requires an Advanced Miner.
-2. **Transfer** raw materials to a factory bot. Mining Bots now fill up at 100 kg, so plan frequent transfers or build Haulers.
+2. **Transfer** raw materials to a factory bot. Mining Bots now fill up at 50 kg, so plan frequent transfers or build Haulers.
 3. **Craft** intermediates in order: Steel and Circuits first, then Composite and Reactor Core, then Rocket Parts.
 4. **Build** specialized bots as your factory accumulates intermediates. Scouts are cheap and double nearby mining speed. Haulers solve the cargo-capacity bottleneck.
 

@@ -1,0 +1,4 @@
+  FORCE_RESTART — restarting game=1680294606 for a clean start
+attempt 1 game=1680294606 ticks@25s=294 ticks@40s=470 rate=11/s
+LIVE game=1680294606 (joined, no restart, 11/s) — letting it run 460s
+RUN COMPLETE game=1680294606
